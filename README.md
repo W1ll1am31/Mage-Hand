@@ -46,7 +46,7 @@ later.
 | Lichess games against the bot, synced to the physical board | Working against a mock Lichess built from the API spec; check the first real game |
 | Homing / endstops | **Not implemented.** Positions come from the motors being at the rest pose when Klipper starts |
 | Resetting the board after a game | **Not implemented.** You set the pieces up by hand |
-| Gripper / magnet hardware | Hooks exist (`pick_gcode` / `drop_gcode`); hardware not fitted yet |
+| Electromagnet (24 V, on the SKR Pico FAN1 header) | Switched by the module during piece moves; manual on/off button on the page. Tested in simulation, check on the real board |
 
 ---
 
@@ -230,7 +230,53 @@ Then:
 If your Pi user isn't `pi`, `deploy.sh --nginx` sets the nginx `root` to the right home
 folder. If you install the nginx config by hand, change `root` yourself.
 
-### 3. Lichess (optional)
+### 3. Electromagnet
+
+The magnet is a 24 V electromagnet on the **FAN1** header of the BTT SKR Pico V1.0 (**gpio17**).
+Klipper drives it as an `[output_pin]`, and `[mage_hand]` switches it by name.
+
+Add to `mage_hand.cfg` (or `printer.cfg`):
+
+```ini
+[output_pin magnet]
+pin: gpio17                # FAN1 (FAN2 = gpio18, FAN3 = gpio20)
+value: 0                   # off at start-up
+shutdown_value: 0          # off on E-stop / MCU shutdown
+#pwm: True                 # only if you want magnet_power below 1
+#cycle_time: 0.01
+
+[mage_hand]
+...
+magnet_pin: magnet
+```
+
+Then:
+- **Remove any other section using gpio17.** The Klipper SKR Pico example config puts `[fan]` there.
+- **Remove any old `pick_gcode` / `drop_gcode`.** They override the built-in magnet switching.
+- Restart Klipper (or `./deploy.sh`) and test with the page's **Magnet on / off** button.
+
+**Electrical notes:**
+- The fan headers switch the **negative** side. The + pin is VIN (24 V) all the time, so the
+  magnet's two wires go one to each header pin, and neither should touch ground. A plain
+  electromagnet coil isn't polarised, so either way round works (it only matters for the diode,
+  and for magnets in the pieces rather than steel).
+- Keep the magnet's current within what the fan MOSFET can take. BTT doesn't publish a per-port
+  figure for the Pico (similar boards are about 1 A). Above that, use the header to drive an
+  external MOSFET module.
+- A coil kicks back when switched off. Fit a flyback diode (1N4007 / 1N5819) across the magnet,
+  cathode (stripe) to +, unless you know the board already has one on that header.
+
+**What the module does:**
+- **Pick-up:** magnet on, pause `pick_dwell` (0.5 s), then carry.
+- **Drop:** magnet off, pause `drop_dwell` (0.3 s) so the piece lets go, then move on.
+- The switching is queued on Klipper's motion timeline, so it happens exactly when the arm
+  arrives, not when the command is sent.
+- If a move fails part-way, the magnet is switched off before the error is reported.
+- E-stop and MCU shutdown switch it off (`shutdown_value: 0`).
+- `MAGE_HAND_MAGNET STATE=on` (the page's button) switches it off again after `magnet_timeout`
+  seconds (30), so a test can't leave the coil cooking. Set 0 to disable the timeout.
+
+### 4. Lichess (optional)
 
 1. Create a personal API token at lichess.org (account → API access tokens) with the scopes
    **`board:play`** and **`challenge:write`**. The link in the page's Lichess card opens that
@@ -292,8 +338,12 @@ It doesn't need a newer bash (it works with macOS's 3.2) and it passes `shellche
 | `auto_unwind` | `True` | Turn a straight line that would over-wind joint 1 into an unwinding joint move instead of an error |
 | `start_position` | `empty` | Board position used when there's no saved state: `empty`, `start`, or a FEN placement |
 | `state_file` | next to `printer.cfg` | Where the board position, captured pieces and game sync state are saved (`mage_hand_board.json`) |
-| `pick_gcode`, `drop_gcode` | empty | G-code/macros run at the pick-up and drop squares (e.g. `MAGNET_ON` / `MAGNET_OFF`). Jinja templates work |
-| `pick_dwell` | 0.5 | Seconds to pause after `pick_gcode` |
+| `magnet_pin` | empty | Name of the `[output_pin]` for the electromagnet (e.g. `magnet`). Switched on at the pick-up square, off at the drop square |
+| `magnet_power` | 1.0 | 0–1. Only used when the output pin has `pwm: True`; lowers holding force and heat |
+| `magnet_timeout` | 30 | Seconds before a manual `MAGE_HAND_MAGNET STATE=on` switches itself off. 0 = never |
+| `pick_dwell` | 0.5 | Seconds to wait after switching on, before carrying |
+| `drop_dwell` | 0.3 | Seconds to wait after switching off, before moving away |
+| `pick_gcode`, `drop_gcode` | empty | Run your own G-code/macros instead of the magnet switching (Jinja templates work). If set, they **replace** the `magnet_pin` switching |
 | `segment_length` | 1 | mm per straight-line segment (about 0.01 mm path error). Raise to 2 if the host struggles |
 | `corner_velocity` | 2 | °/s joint speed change allowed between segments. Lower is smoother |
 | `joint1_limit` | 270 | Maximum joint 1 winding, in degrees from rest |
@@ -327,6 +377,7 @@ The example file also defines a **`PARK_ARM`** macro that calls `MAGE_HAND_PARK`
 | `SET_BOARD POSITION=start\|empty` / `SET_BOARD FEN=..` | Set the tracked board position. **Also clears the capture slots** |
 | `SET_SQUARE SQUARE=e4 [PIECE=N]` | Put a piece on a square, or empty it (`PNBRQK` white, `pnbrqk` black, `?` unknown) |
 | `SET_MAGE_HAND [BOARD_SIZE=] [BOARD_CENTRE_X=] [BOARD_CENTRE_Y=] [BOARD_ROTATION=]` | Change the board geometry until Klipper restarts. The page's "Save to mage_hand.cfg" makes it permanent |
+| `MAGE_HAND_MAGNET STATE=on\|off` | Switch the magnet by hand (testing and calibration). `on` switches itself off after `magnet_timeout`. Piece moves leave it off |
 | `MAGE_HAND_STATUS` | Print joints, tip, square and board FEN |
 | `PARK_ARM` | Macro from `mage_hand.cfg` → `MAGE_HAND_PARK` |
 
@@ -338,7 +389,7 @@ The example file also defines a **`PARK_ARM`** macro that calls `MAGE_HAND_PARK`
 | Board and game | `board` (FEN placement), `captured` (`[[x, y, piece], …]` lattice points), `game_id`, `game_ply` |
 | Geometry | `link1_length`, `link2_length`, `zero_joint1`, `zero_joint2`, `board_size`, `board_centre`, `board_rotation` |
 | Motion settings | `mode`, `elbow`, `tip_speed`, `tip_accel`, `joint_speed`, `joint_accel`, `travel_mode`, `route`, `segment_length`, `joint1_limit`, `auto_unwind` |
-| Pieces and steppers | `pick_gcode`, `drop_gcode`, `pick_dwell`, `stepper1`, `stepper2` |
+| Pieces, magnet and steppers | `magnet_pin`, `magnet` (true while on), `magnet_power`, `magnet_timeout`, `pick_gcode`, `drop_gcode`, `pick_dwell`, `drop_dwell`, `stepper1`, `stepper2` |
 | Last move | `last_move`, `last_move_how` |
 
 ---
@@ -363,6 +414,9 @@ Open `http://<pi-address>:8090/`.
 **Side panel cards:**
 
 - **Arm:** connection state, joint angles and tip position, and a warning when joint 1 is wound past 180°.
+  The magnet row shows **Magnet ON** (red dot) / **Magnet off** with a toggle button for testing.
+  It reads "No magnet configured" without `magnet_pin`. While the magnet is on, the board view
+  draws a red ring at the tip, including during piece moves.
 - **Lichess:** token, bot level and colour, start game, move list, sync status and resign. See below.
 - **Target:**
   - Modes:
@@ -531,6 +585,12 @@ The magnet switches within 0.1 mm of square centres.
 | "Straight line would wind joint 1…" | Only with `auto_unwind: False`. Press **Unwind** / run `MAGE_HAND_PARK` |
 | "A straight-line move can't flip the elbow" | Forced `ELBOW` disagrees with the current bend. Use a joint move or `ELBOW=auto` |
 | Jittery joint 1 | Check whether it also happens in a slow pure joint move (`MOVE_JOINTS … MODE=joint JOINT_SPEED=10`). If so, it's mechanical or the driver: binding (stick-slip), low microstepping, or no `interpolate` / stealthChop on the TMC driver. A belt reduction on joint 1 is the biggest improvement |
+| Magnet button says "No magnet configured" | Add `magnet_pin: magnet` to `[mage_hand]` and the `[output_pin magnet]` section, then restart |
+| `magnet_pin: can't find [output_pin …]` | The names don't match. `magnet_pin` takes the part after `output_pin ` |
+| `Pin 'gpio17' used multiple times` (or similar) | Another section (usually `[fan]`) uses FAN1. Remove it |
+| Magnet button works but piece moves don't use the magnet | `pick_gcode` / `drop_gcode` are set and override it. Remove them |
+| Magnet never switches on, or is always on | Check both wires are on the FAN1 header pins. Always on with the header off means − is wired to ground |
+| Piece drags or drops early | Raise `pick_dwell` / lower the tip speed. Piece sticks after drop: raise `drop_dwell`, or fit a small steel washer under the felt rather than a magnet in the piece |
 | Lichess "token rejected" | The token needs `board:play` and `challenge:write` |
 | Lichess card says the board isn't following / differs from the game | Arrange the pieces to match the game, then use the button offered (it runs `CHESS_NEW_GAME` with the game's position) |
 | `X is occupied` on MOVE_PIECE | MOVE_PIECE never captures. Use `CHESS_MOVE`, or clear the square with `SET_SQUARE` |
@@ -546,6 +606,7 @@ of December 2026, the newest features haven't been run on the real arm yet:
 - routing around real pieces
 - `CHESS_MOVE` with captures
 - Lichess games
+- the electromagnet
 
 Watch the first runs of those closely.
 
@@ -564,6 +625,9 @@ Watch the first runs of those closely.
   - python-chess legality checks
   - a scripted bot
   - Covered: sign-in, a full opening with captures and castling, illegal-move errors, catching up after reopening the page, and resigning. **Not yet tried against real lichess.org.**
+- **Electromagnet.**
+  - Batch simulation: through a game with a capture, every pin switch landed within 0.1 mm of its square or capture slot, with the arm still for the dwell after each switch. A failing `pick_gcode` left the magnet off. A misspelt `magnet_pin` gave a clear config error.
+  - Full stack with a 4 s timeout: the page button switched the pin on and off, the timeout switched it off after about 4 s, and the page indicator and the pin were both on during a routed piece move and off afterwards.
 - **`deploy.sh`.** Run against a mock Pi over SSH (a `pi` user plus a stand-in Moonraker) for first install, upgrades, skipped restarts, `--nginx` and bad hosts. Passes `shellcheck`.
 
 The test harnesses lived in the development environment and aren't in this repo. The
@@ -627,3 +691,4 @@ recipes above are enough to rebuild them.
 | | Live board geometry plus "Save to mage_hand.cfg" | Easier calibration without editing files and restarting |
 | | `CHESS_MOVE` in the module with idempotent `GAME`/`PLY` | Captures, castling, en passant and promotion in one place. Safe with several tabs |
 | | Lichess client in the browser | Lichess allows cross-origin calls, the token stays off the Pi, and no new service is needed |
+| | Electromagnet as a Klipper `[output_pin]` switched by the module (`magnet_pin`) | Switching is timed on the motion queue; the module can force it off on failure; `shutdown_value` covers E-stop. A manual-on timeout protects the coil |

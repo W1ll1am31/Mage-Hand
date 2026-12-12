@@ -8,6 +8,7 @@
 #   MOVE_JOINTS J1=<deg> J2=<deg>
 #   MAGE_HAND_PARK                 move to the rest pose (both motors at 0)
 #   MAGE_HAND_SET_ZERO             the arm is at the rest pose: set both motors to 0
+#   MAGE_HAND_MAGNET STATE=on|off   switch the magnet by hand (auto-off after magnet_timeout)
 #   SET_BOARD POSITION=start|empty  /  SET_BOARD FEN=<placement>
 #   SET_SQUARE SQUARE=e4 [PIECE=N]  (no PIECE = empty the square)
 #   SET_MAGE_HAND [BOARD_SIZE=] [BOARD_CENTRE_X=] [BOARD_CENTRE_Y=] [BOARD_ROTATION=]
@@ -482,8 +483,16 @@ class MageHand:
         self.pick_template = gcode_macro.load_template(config, "pick_gcode", "")
         self.drop_template = gcode_macro.load_template(config, "drop_gcode", "")
         self.pick_dwell = config.getfloat("pick_dwell", 0.5, minval=0.)
+        self.drop_dwell = config.getfloat("drop_dwell", 0.3, minval=0.)
         self.has_pick = bool(config.get("pick_gcode", "").strip())
         self.has_drop = bool(config.get("drop_gcode", "").strip())
+        # Electromagnet on an [output_pin] (e.g. a fan header): on while carrying a piece.
+        self.magnet_pin = config.get("magnet_pin", "").strip()
+        self.magnet_power = config.getfloat("magnet_power", 1., above=0., maxval=1.)
+        self.magnet_timeout = config.getfloat("magnet_timeout", 30., minval=0.)
+        self.magnet = None
+        self.reactor = self.printer.get_reactor()
+        self.magnet_timer = self.reactor.register_timer(self._magnet_timeout_cb)
         # Board position: saved to a small JSON file so it survives restarts.
         config_file = self.printer.get_start_args().get("config_file", "")
         default_state = os.path.join(os.path.dirname(os.path.abspath(config_file)),
@@ -503,6 +512,7 @@ class MageHand:
                 ("MOVE_JOINTS", "Move the arm to joint angles J1/J2 (deg)"),
                 ("MAGE_HAND_PARK", "Move the arm to its rest pose (both motors at 0)"),
                 ("MAGE_HAND_SET_ZERO", "The arm is at its rest pose: set both motors to 0"),
+                ("MAGE_HAND_MAGNET", "Switch the magnet: STATE=on|off"),
                 ("SET_BOARD", "Set the board position: POSITION=start|empty or FEN="),
                 ("SET_SQUARE", "Put PIECE on SQUARE, or empty it"),
                 ("SET_MAGE_HAND", "Change board size/placement until the next restart"),
@@ -514,6 +524,11 @@ class MageHand:
     def _handle_connect(self):
         self.stepper1 = self._lookup_stepper(self.name1)
         self.stepper2 = self._lookup_stepper(self.name2)
+        if self.magnet_pin:
+            self.magnet = self.printer.lookup_object("output_pin " + self.magnet_pin, None)
+            if self.magnet is None:
+                raise self.printer.config_error(
+                    "[mage_hand] magnet_pin: can't find [output_pin %s]" % (self.magnet_pin,))
         if not hasattr(self.stepper1, "command_with_gcode_axis"):
             raise self.printer.config_error(
                 "[mage_hand] needs a Klipper with MANUAL_STEPPER GCODE_AXIS support"
@@ -525,6 +540,72 @@ class MageHand:
             raise self.printer.config_error(
                 "[mage_hand] can't find [manual_stepper %s]" % (name,))
         return obj
+
+    # --- magnet -----------------------------------------------------------
+    def _magnet_value(self, on):
+        if not on:
+            return 0
+        # A PWM pin can run at reduced power; an on/off pin is just on.
+        return self.magnet_power if getattr(self.magnet, "is_pwm", False) else 1
+
+    def _magnet_gcode(self, on):
+        return "SET_PIN PIN=%s VALUE=%s" % (self.magnet_pin, ("%.3f" % self._magnet_value(on))
+                                            if on else "0")
+
+    def _magnet_is_on(self):
+        if self.magnet is None:
+            return False
+        return self.magnet.get_status(self.reactor.monotonic()).get("value", 0.) > 0.
+
+    def _magnet_timeout_cb(self, eventtime):
+        try:
+            self.gcode.run_script(self._magnet_gcode(False) + "\nM400")
+            self.gcode.respond_info("Mage Hand: magnet switched off after %.0f s"
+                                    % (self.magnet_timeout,))
+        except Exception:
+            logging.exception("mage_hand: magnet timeout")
+        return self.reactor.NEVER
+
+    def _cancel_magnet_timer(self):
+        self.reactor.update_timer(self.magnet_timer, self.reactor.NEVER)
+
+    def _pick_drop_actions(self):
+        """G-code run at the pick-up and drop points of a piece move."""
+        if self.has_pick:
+            pick = self.pick_template.render().strip()
+        elif self.magnet is not None:
+            pick = self._magnet_gcode(True)
+        else:
+            pick = ""
+        if self.pick_dwell > 0:
+            pick = (pick + "\nG4 P%d" % (round(self.pick_dwell * 1000),)).strip()
+        if self.has_drop:
+            drop = self.drop_template.render().strip()
+        elif self.magnet is not None:
+            drop = self._magnet_gcode(False)
+        else:
+            drop = ""
+        if drop and self.drop_dwell > 0:
+            drop += "\nG4 P%d" % (round(self.drop_dwell * 1000),)
+        return pick, drop
+
+    def cmd_MAGE_HAND_MAGNET(self, gcmd):
+        if self.magnet is None:
+            raise gcmd.error("No magnet configured: set magnet_pin in [mage_hand]")
+        state = gcmd.get("STATE").strip().lower()
+        if state not in ("on", "off", "1", "0"):
+            raise gcmd.error("STATE must be on or off")
+        on = state in ("on", "1")
+        # SET_PIN is scheduled on the motion timeline: M400 makes it happen now.
+        self._run(self._magnet_gcode(on) + "\nM400")
+        if on and self.magnet_timeout > 0:
+            self.reactor.update_timer(self.magnet_timer,
+                                      self.reactor.monotonic() + self.magnet_timeout)
+        else:
+            self._cancel_magnet_timer()
+        gcmd.respond_info("Mage Hand: magnet %s%s" % (
+            "on" if on else "off",
+            " (auto-off in %.0f s)" % (self.magnet_timeout,) if on and self.magnet_timeout else ""))
 
     # --- board state ------------------------------------------------------
     def _load_pieces(self, start_position):
@@ -770,13 +851,19 @@ class MageHand:
             if len(route) > 2:
                 carry = [self.board.lattice_to_robot(q) for q in route[1:-1]] + [drop_xy]
                 p["routed"] = True
-        pick = self.pick_template.render().strip() if self.has_pick else ""
-        if self.pick_dwell > 0:
-            pick = (pick + "\nG4 P%d" % (round(self.pick_dwell * 1000),)).strip()
-        drop = self.drop_template.render().strip() if self.has_drop else ""
+        pick, drop = self._pick_drop_actions()
         p["actions"] = [pick, drop]
         p["piece"] = True
-        self._execute(gcmd, [pick_xy] + carry, p, label)
+        self._cancel_magnet_timer()        # the move switches the magnet itself
+        try:
+            self._execute(gcmd, [pick_xy] + carry, p, label)
+        except Exception:
+            if self.magnet is not None:      # never leave the magnet on after a failed move
+                try:
+                    self._run(self._magnet_gcode(False) + "\nM400")
+                except Exception:
+                    logging.exception("mage_hand: couldn't switch the magnet off")
+            raise
 
     def _route_mode(self, gcmd):
         route_mode = gcmd.get("ROUTE", self.route).lower()
@@ -999,7 +1086,10 @@ class MageHand:
             "tip_speed": self.tip_speed, "tip_accel": self.tip_accel,
             "joint_speed": self.joint_speed, "joint_accel": self.joint_accel,
             "pick_gcode": self.has_pick, "drop_gcode": self.has_drop,
-            "pick_dwell": self.pick_dwell, "stepper1": self.name1, "stepper2": self.name2,
+            "pick_dwell": self.pick_dwell, "drop_dwell": self.drop_dwell,
+            "magnet_pin": self.magnet_pin, "magnet": self._magnet_is_on(),
+            "magnet_power": self.magnet_power, "magnet_timeout": self.magnet_timeout,
+            "stepper1": self.name1, "stepper2": self.name2,
             "travel_mode": self.travel_mode, "route": self.route,
             "segment_length": self.segment, "joint1_limit": self.joint1_limit,
             "auto_unwind": self.auto_unwind,

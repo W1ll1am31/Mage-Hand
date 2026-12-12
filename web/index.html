@@ -61,6 +61,7 @@
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #aaa;
     margin-right: 6px; vertical-align: middle; }
   .dot.ok { background: #2e7d32; } .dot.bad { background: var(--red); }
+  .dot.mag { background: #e53935; box-shadow: 0 0 0 3px rgba(229,57,53,.25); }
   @media (max-width: 860px) {
     .app { grid-template-columns: 1fr; height: auto; }
     .board-pane { height: 62vh; }
@@ -85,6 +86,10 @@
         <div><span id="connDot" class="dot"></span><span id="connText" class="muted">Connecting…</span></div>
         <div id="pose" class="info"></div>
         <button id="readBtn" style="margin-top:8px;width:100%">Read position from Klipper</button>
+        <div class="row" style="margin-top:8px;align-items:center">
+          <span><span id="magnetDot" class="dot"></span><span id="magnetText" class="muted">Magnet</span></span>
+          <button id="magnetBtn" style="flex:0 0 auto">Magnet on</button>
+        </div>
       </section>
 
       <section class="card" id="lichessCard">
@@ -182,7 +187,8 @@
             </select>
           </div>
           <div class="muted small" id="pieceInfo">The board position is kept by Klipper and updated by every
-            piece move. Pick-up / drop G-code is set in <code>[mage_hand]</code>.</div>
+            piece move. The magnet switches on at the pick-up square and off at the drop
+            (<code>magnet_pin</code> in <code>[mage_hand]</code>).</div>
         </div>
       </section>
 
@@ -909,9 +915,20 @@ function refresh() {
   for (const id of ['parkBtn', 'zeroBtn', 'startPosBtn', 'clearBoardBtn'])
     $(id).disabled = state.busy || !state.module;
   for (const input of document.querySelectorAll('[data-geom]')) input.disabled = state.busy || !state.module;
+  updateMagnet();
   $('saveCfgBtn').disabled = state.busy || !state.module || !state.geomUnsaved;
   updatePose();
   draw();
+}
+
+function updateMagnet() {
+  const ms = state.moduleStatus || {}, has = !!ms.magnet_pin, on = !!ms.magnet;
+  $('magnetDot').className = 'dot' + (on ? ' mag' : '');
+  $('magnetText').textContent = !has ? 'No magnet configured (magnet_pin)' : on ? 'Magnet ON' : 'Magnet off';
+  $('magnetText').className = has ? '' : 'muted';
+  const b = $('magnetBtn');
+  b.textContent = on ? 'Magnet off' : 'Magnet on';
+  b.disabled = state.busy || !state.module || !has;
 }
 
 function updatePose() {
@@ -977,6 +994,11 @@ const jobs = {
     await api.script(`SET_MAGE_HAND ${args}`);
     state.geomUnsaved = true;
     return { message: 'Board updated (live until Klipper restarts) - press Save to mage_hand.cfg to keep it.' };
+  },
+  async magnet(on) {
+    await api.script(`MAGE_HAND_MAGNET STATE=${on ? 'on' : 'off'}`);
+    const t = (state.moduleStatus || {}).magnet_timeout;
+    return { message: on ? `Magnet on${t ? ` - it switches itself off after ${t} s` : ''}.` : 'Magnet off.' };
   },
   async chessMove(uci, ply) {
     await api.script(`CHESS_MOVE MOVE=${uci} GAME=${game.id} PLY=${ply}` + speedArgs());
@@ -1427,6 +1449,10 @@ function draw() {
     line(base, gE, 'rgba(60,110,170,.9)', 13); line(gE, gT, 'rgba(209,123,53,.9)', 13);
     dot(base, 11, '#283747'); dot(gE, 12, '#3c6eaa'); dot(gT, 12, '#d17b35');
   }
+  if (state.moduleStatus && state.moduleStatus.magnet) {      // magnet on: red ring at the actual tip
+    ctx.beginPath(); ctx.arc(gT[0], gT[1], 19, 0, 2 * Math.PI);
+    ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(229,57,53,.85)'; ctx.stroke();
+  }
   for (const sq of selectedSquares()) {
     const [x, y] = toScreen(board.centre(sq));
     line([x - 7, y], [x + 7, y], '#2e7d32', 2); line([x, y - 7], [x, y + 7], '#2e7d32', 2);
@@ -1524,7 +1550,7 @@ const live = {
     const pose = (AXIS1 in m && AXIS2 in m && p && p.length > Math.max(m[AXIS1], m[AXIS2]))
       ? [p[m[AXIS1]] + G.zero1, p[m[AXIS2]] + G.zero2] : null;
     if (pose) state.livePose = pose; else state.livePose = null;
-    if (st.mage_hand) { applyStatus(st.mage_hand); if (!state.busy) refresh(); return; }
+    if (st.mage_hand) { applyStatus(st.mage_hand); if (!state.busy) refresh(); else { updateMagnet(); draw(); } return; }
     draw();
   },
 };
@@ -1552,6 +1578,10 @@ el.send.addEventListener('click', send);
 document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !el.send.disabled) send(); });
 $('readBtn').addEventListener('click', () => runJob('Reading arm position…', jobs.readPosition));
 $('disableBtn').addEventListener('click', () => runJob('Disabling motors…', jobs.disable));
+$('magnetBtn').addEventListener('click', () => {
+  const on = !(state.moduleStatus && state.moduleStatus.magnet);
+  runJob(on ? 'Magnet on…' : 'Magnet off…', jobs.magnet, on);
+});
 $('parkBtn').addEventListener('click', () => {
   state.selected = state.from = state.to = null; el.squareInput.value = '';
   setTargetAngles(G.zero1, G.zero2);
