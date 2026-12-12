@@ -1,0 +1,1628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mage Hand</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --ink: #1f2933; --muted: #5f6b7a; --line: #dde1e7;
+    --blue: #3c6eaa; --orange: #d17b35; --green: #2e7d32; --red: #c62828; --from: #1565c0;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .app { display: grid; grid-template-columns: minmax(0, 1fr) 360px; height: 100vh; }
+  .board-pane { position: relative; min-height: 0; }
+  #board { width: 100%; height: 100%; display: block; touch-action: none; cursor: pointer; }
+  .hint { position: absolute; left: 14px; top: 10px; right: 14px; color: var(--muted); font-size: 12px;
+    pointer-events: none; }
+  .panel { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line);
+    background: var(--bg); }
+  .scroll { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .card h2, .card summary { margin: 0 0 8px; font-size: 12px; text-transform: uppercase;
+    letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+  details.card summary { cursor: pointer; margin: 0; }
+  details.card[open] summary { margin-bottom: 8px; }
+  .grid { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; }
+  label { color: var(--muted); }
+  label.check { display: flex; gap: 8px; align-items: center; color: var(--ink); margin-top: 8px; }
+  label.check input { width: auto; }
+  input, select, button { font: inherit; }
+  input, select { width: 100%; padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px;
+    background: #fff; color: var(--ink); min-width: 0; }
+  .row { display: flex; gap: 6px; }
+  .row > * { flex: 1; }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  button { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff;
+    color: var(--ink); cursor: pointer; }
+  button:hover:not(:disabled) { background: #f0f3f7; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600;
+    padding: 11px; font-size: 15px; }
+  button.primary:hover:not(:disabled) { background: #335f93; }
+  button.danger { color: var(--red); border-color: #f0c4c4; }
+  button.warn { background: #fff4e0; border-color: #e9b65f; color: #8a5300; font-weight: 600; }
+  .warnText { color: #8a5300; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { flex: 1; border: 0; border-radius: 0; padding: 6px; background: #fff; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--blue); color: #fff; }
+  .info { font-size: 13px; margin-top: 8px; }
+  .info b { font-weight: 600; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .err { color: var(--red); }
+  .actions { padding: 10px; border-top: 1px solid var(--line); background: var(--bg);
+    display: flex; flex-direction: column; gap: 8px; }
+  #status { min-height: 38px; font-size: 13px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #aaa;
+    margin-right: 6px; vertical-align: middle; }
+  .dot.ok { background: #2e7d32; } .dot.bad { background: var(--red); }
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; height: auto; }
+    .board-pane { height: 62vh; }
+    .panel { border-left: 0; }
+    .scroll { overflow: visible; }
+    .actions { position: sticky; bottom: 0; box-shadow: 0 -4px 12px rgba(0,0,0,.06); }
+  }
+</style>
+</head>
+<body>
+<main class="app">
+  <section class="board-pane">
+    <canvas id="board"></canvas>
+    <div class="hint">Click squares to target them · drag the blue elbow / orange end for manual moves ·
+      grey arm = actual position</div>
+  </section>
+
+  <aside class="panel">
+    <div class="scroll">
+      <section class="card">
+        <h2>Arm</h2>
+        <div><span id="connDot" class="dot"></span><span id="connText" class="muted">Connecting…</span></div>
+        <div id="pose" class="info"></div>
+        <button id="readBtn" style="margin-top:8px;width:100%">Read position from Klipper</button>
+      </section>
+
+      <section class="card" id="lichessCard">
+        <h2>Lichess</h2>
+        <div id="liSignedOut" class="stack">
+          <form id="liTokenForm" class="row">
+            <input id="liToken" type="password" placeholder="Lichess API token (lip_…)" autocomplete="off">
+            <button type="submit" style="flex:0 0 auto">Save</button>
+          </form>
+          <div class="muted small">Create a personal token with the <b>board:play</b> and <b>challenge:write</b>
+            scopes at <a id="liTokenLink" target="_blank" rel="noopener"
+            href="https://lichess.org/account/oauth/token/create?scopes[]=board:play&amp;scopes[]=challenge:write&amp;description=Mage%20Hand">lichess.org
+            → API access tokens</a>. It's kept in this browser only.</div>
+        </div>
+        <div id="liSignedIn" hidden>
+          <div class="row" style="align-items:center"><span id="liUser"></span>
+            <button id="liForgetBtn" style="flex:0 0 auto">Forget token</button></div>
+          <div class="grid" style="margin-top:8px">
+            <label for="liLevel">Bot level</label>
+            <select id="liLevel" data-setting="liLevel">
+              <option value="1">1 (easiest)</option><option value="2">2</option><option value="3">3</option>
+              <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+              <option value="7">7</option><option value="8">8 (strongest)</option>
+            </select>
+            <label for="liColor">You play</label>
+            <select id="liColor" data-setting="liColor">
+              <option value="white">White</option><option value="black">Black</option><option value="random">Random</option>
+            </select>
+          </div>
+          <button id="liStartBtn" style="width:100%;margin-top:8px">Start a game vs the Lichess bot</button>
+          <div id="liGame" hidden>
+            <div id="liGameInfo" class="info"></div>
+            <div id="liMoves" class="small" style="margin-top:6px;max-height:110px;overflow:auto;
+              font-family:ui-monospace,Menlo,Consolas,monospace"></div>
+            <div class="grid" style="margin-top:8px">
+              <label for="liPromo">Promote to</label>
+              <select id="liPromo"><option value="q">Queen</option><option value="r">Rook</option>
+                <option value="b">Bishop</option><option value="n">Knight</option></select>
+            </div>
+            <div id="liSync" class="info small"></div>
+            <div class="row" style="margin-top:8px">
+              <button id="liFixBtn" hidden></button>
+              <button id="liResignBtn">Resign</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Target</h2>
+        <div class="seg" id="selectMode">
+          <button data-v="single" class="on">Square</button>
+          <button data-v="piece">Piece move</button>
+          <button data-v="edit">Edit</button>
+          <button data-v="game">Game</button>
+        </div>
+        <form id="squareForm" class="row" style="margin-top:8px">
+          <input id="squareInput" placeholder="e.g. e4" autocomplete="off" maxlength="8">
+          <button type="submit" style="flex:0 0 auto">Select</button>
+        </form>
+        <div class="grid" style="margin-top:8px">
+          <label for="elbow">Elbow</label>
+          <select id="elbow" data-setting="elbow">
+            <option value="auto">Auto</option>
+            <option value="1">Joint 2 positive</option>
+            <option value="-1">Joint 2 negative</option>
+          </select>
+        </div>
+        <label class="check"><input type="checkbox" id="routePieces" data-setting="routePieces">
+          Route pieces around other pieces (along the square edges)</label>
+        <div id="targetInfo" class="info muted">No square selected.</div>
+      </section>
+
+      <section class="card">
+        <h2>Pieces</h2>
+        <div class="stack">
+          <div class="row">
+            <button id="startPosBtn">Start position</button>
+            <button id="clearBoardBtn">Clear board</button>
+          </div>
+          <form id="fenForm" class="row">
+            <input id="fenInput" placeholder="FEN placement" autocomplete="off" spellcheck="false">
+            <button type="submit" style="flex:0 0 auto">Set</button>
+          </form>
+          <div class="grid">
+            <label for="placePiece">Piece to place</label>
+            <select id="placePiece">
+              <option value="P">White pawn</option><option value="N">White knight</option>
+              <option value="B">White bishop</option><option value="R">White rook</option>
+              <option value="Q">White queen</option><option value="K">White king</option>
+              <option value="p">Black pawn</option><option value="n">Black knight</option>
+              <option value="b">Black bishop</option><option value="r">Black rook</option>
+              <option value="q">Black queen</option><option value="k">Black king</option>
+              <option value="">Nothing (empty the square)</option>
+            </select>
+          </div>
+          <div class="muted small" id="pieceInfo">The board position is kept by Klipper and updated by every
+            piece move. Pick-up / drop G-code is set in <code>[mage_hand]</code>.</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Motion</h2>
+        <div class="grid">
+          <label for="tipSpeed">Tip speed (mm/s)</label>
+          <input id="tipSpeed" data-setting="tipSpeed" type="number" min="1" max="500" step="1">
+          <label for="tipAccel">Tip accel (mm/s²)</label>
+          <input id="tipAccel" data-setting="tipAccel" type="number" min="10" max="10000" step="10">
+          <label for="jointSpeed">Joint max speed (°/s)</label>
+          <input id="jointSpeed" data-setting="jointSpeed" type="number" min="1" max="720" step="1">
+          <label for="jointAccel">Joint accel (°/s²)</label>
+          <input id="jointAccel" data-setting="jointAccel" type="number" min="1" max="5000" step="10">
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Board (relative to arm base)</h2>
+        <div class="grid">
+          <label for="boardSize">Board size (mm)</label>
+          <input id="boardSize" data-geom="BOARD_SIZE" type="number" min="100" max="600" step="1">
+          <label for="offsetX">Centre X (mm)</label>
+          <input id="offsetX" data-geom="BOARD_CENTRE_X" type="number" min="-300" max="300" step="0.5">
+          <label for="offsetY">Centre Y (mm)</label>
+          <input id="offsetY" data-geom="BOARD_CENTRE_Y" type="number" min="-300" max="300" step="0.5">
+          <label for="rotation">Rotation (°)</label>
+          <input id="rotation" data-geom="BOARD_ROTATION" type="number" min="-360" max="360" step="0.5">
+        </div>
+        <div id="boardInfo" class="info muted small"></div>
+        <button id="saveCfgBtn" style="margin-top:8px;width:100%" disabled>Save to mage_hand.cfg</button>
+      </section>
+
+      <details class="card">
+        <summary>Manual joint angles</summary>
+        <div class="grid">
+          <label for="j1">Joint 1 (base) °</label>
+          <input id="j1" type="number" min="-360" max="360" step="0.1">
+          <label for="j2">Joint 2 (relative) °</label>
+          <input id="j2" type="number" min="-360" max="360" step="0.1">
+        </div>
+        <p class="muted" style="margin:8px 0 0;font-size:12px">Editing these (or dragging the arm)
+          clears the square selection and targets that pose instead.</p>
+      </details>
+    </div>
+
+    <div class="actions">
+      <div class="seg" id="moveType">
+        <button data-v="line" class="on">Straight line</button>
+        <button data-v="joint">Joint (direct)</button>
+      </div>
+      <div id="status">Loading…</div>
+      <button id="sendBtn" class="primary" disabled>Send to motors</button>
+      <div class="row">
+        <button id="parkBtn" title="Joint move to the rest pose - also unwinds joint 1">Park</button>
+        <button id="zeroBtn">Set zero</button>
+        <button id="disableBtn">Disable</button>
+        <button id="estopBtn" class="danger">E-stop</button>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<script>
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Geometry & settings. Klipper's [mage_hand] section is the source of truth
+// for the machine and board; these are replaced when the page connects.
+// ---------------------------------------------------------------------------
+const N = 8, FILES = 'abcdefgh', AXIS1 = 'A', AXIS2 = 'B';
+const G = {
+  link1: 150, link2: 150, zero1: 0, zero2: 180,
+  boardSize: 400, cx: 0, cy: 0, rotation: 0,
+  travelMode: 'joint', autoUnwind: true, segment: 1, j1Limit: 270, elbowDefault: 0,
+  stepper1: 'arm1', stepper2: 'arm2',
+};
+const SQ = () => G.boardSize / N;
+const REACH_MAX = () => G.link1 + G.link2;
+const REACH_MIN = () => Math.abs(G.link1 - G.link2);
+
+// Moonraker: same origin by default (served by nginx next to Fluidd).
+// For development: index.html?moonraker=http://<pi>:7125 (needs cors_domains).
+const API = (new URLSearchParams(location.search).get('moonraker') || '').replace(/\/$/, '');
+const DB_NS = 'mage_hand', DB_KEY = 'settings';
+const DEFAULTS = { tipSpeed: 50, tipAccel: 500, jointSpeed: 90, jointAccel: 180,
+                   moveType: 'line', elbow: 'auto', routePieces: true, liLevel: '3', liColor: 'white' };
+const S = { ...DEFAULTS };      // per-browser preferences, saved in Moonraker's database
+
+function applyModule(m) {
+  G.link1 = m.link1_length; G.link2 = m.link2_length;
+  G.zero1 = m.zero_joint1 ?? 0; G.zero2 = m.zero_joint2 ?? 0;
+  G.boardSize = m.board_size; G.cx = m.board_centre[0]; G.cy = m.board_centre[1];
+  G.rotation = m.board_rotation;
+  G.travelMode = m.travel_mode || 'joint';
+  G.autoUnwind = m.auto_unwind !== false;
+  G.segment = m.segment_length || 1; G.j1Limit = m.joint1_limit || 270;
+  G.elbowDefault = { auto: 0, positive: 1, negative: -1 }[m.elbow] || 0;
+  G.stepper1 = m.stepper1; G.stepper2 = m.stepper2;
+}
+
+// ---------------------------------------------------------------------------
+// Kinematics - mirrors klipper/mage_hand.py exactly, so the preview shows the
+// path Klipper will actually take. Degrees and mm; joint 1 from +X
+// anticlockwise, joint 2 relative to link 1.
+// ---------------------------------------------------------------------------
+const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
+const wrap = a => (((a + 180) % 360) + 360) % 360 - 180;
+const unwrapNear = (a, ref) => ref + wrap(a - ref);
+function unwrapJoint1(a, ref, crossDir) {
+  let d = wrap(a - ref);
+  if (Math.abs(d) > 90) { if (crossDir > 0 && d < 0) d += 360; else if (crossDir < 0 && d > 0) d -= 360; }
+  return ref + d;
+}
+
+function fk(t1, t2) {
+  const a1 = rad(t1), a12 = rad(t1 + t2);
+  const elbow = [G.link1 * Math.cos(a1), G.link1 * Math.sin(a1)];
+  return { elbow, tip: [elbow[0] + G.link2 * Math.cos(a12), elbow[1] + G.link2 * Math.sin(a12)] };
+}
+const tipOf = (t1, t2) => fk(t1, t2).tip;
+
+function ik(x, y, sign) {
+  let c2 = (x * x + y * y - G.link1 ** 2 - G.link2 ** 2) / (2 * G.link1 * G.link2);
+  if (c2 > 1 + 1e-9 || c2 < -1 - 1e-9) return null;
+  c2 = Math.max(-1, Math.min(1, c2));
+  const t2 = sign * Math.acos(c2);
+  const t1 = Math.atan2(y, x) - Math.atan2(G.link2 * Math.sin(t2), G.link1 + G.link2 * Math.cos(t2));
+  return [wrap(deg(t1)), deg(t2)];
+}
+/** The representation within +-180 deg of the rest pose (motors within +-180 of 0). */
+const canon = (t1, t2) => [G.zero1 + wrap(t1 - G.zero1), G.zero2 + wrap(t2 - G.zero2)];
+const wind = t1 => Math.abs(t1 - G.zero1);
+
+function elbowBranch(t2, tol = 0.5) {
+  const w = wrap(t2);
+  if (Math.abs(Math.abs(w) - 180) < 1e-9) return t2 > 0 ? 1 : -1;
+  return w > tol ? 1 : w < -tol ? -1 : 0;
+}
+
+const less = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i]; return false; };
+
+function solveForTarget(x, y, elbow, cur) {
+  const opts = [];
+  for (const sign of (elbow ? [elbow] : [1, -1])) { const s = ik(x, y, sign); if (s) opts.push(canon(...s)); }
+  if (!opts.length) return null;
+  const cost = s => Math.max(Math.abs(s[0] - cur[0]), Math.abs(s[1] - cur[1]));
+  return opts.reduce((b, s) => (cost(s) < cost(b) ? s : b));
+}
+
+class PlanError extends Error {}
+/** The move is possible, but not as a straight line without over-winding joint 1. */
+class WindingError extends PlanError {}
+
+function ikContinuous(x, y, branch, prev, crossDir) {
+  if (Math.hypot(x, y) < 1e-6) return [prev[0], unwrapNear(branch * 180, prev[1])];
+  const s = ik(x, y, branch);
+  return s ? [unwrapJoint1(s[0], prev[0], crossDir), unwrapNear(s[1], prev[1])] : null;
+}
+
+function lineBranch(start, preferred) {
+  const cur = elbowBranch(start[1]);
+  if (cur && preferred && preferred !== cur)
+    throw new PlanError("A straight-line move can't flip the elbow. Use a Joint move to change " +
+                        'elbow direction, or pick Auto.');
+  return cur || preferred || 1;
+}
+
+/** One straight-line plan, or two if the line crosses the base axis. */
+function lineOptions(start, target, branch) {
+  const [x0, y0] = tipOf(...start), [x1, y1] = target;
+  if (Math.hypot(x1, y1) > REACH_MAX() + 1e-6) throw new PlanError('Target is out of reach.');
+  const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / G.segment - 1e-9));
+  const options = [];
+  for (const crossDir of [1, -1]) {
+    const points = [];
+    let prev = start, crossed = false;
+    for (let i = 1; i <= n; i++) {
+      const t = i / n, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+      const s = ikContinuous(x, y, branch, prev, crossDir);
+      if (!s) throw new PlanError(`Path leaves the arm's reach at X ${x.toFixed(1)}, Y ${y.toFixed(1)}.`);
+      crossed = crossed || Math.abs(s[0] - prev[0]) > 90;
+      points.push([x, y, s[0], s[1]]);
+      prev = s;
+    }
+    options.push(points);
+    if (!crossed) break;
+  }
+  return options;
+}
+
+function lineCombos(start, waypoints, branch) {
+  if (!waypoints.length) return [[]];
+  const combos = [];
+  for (const pts of lineOptions(start, waypoints[0], branch)) {
+    const last = pts[pts.length - 1];
+    for (const rest of lineCombos([last[2], last[3]], waypoints.slice(1), branch)) combos.push([pts, ...rest]);
+  }
+  return combos;
+}
+const worstWind = legs => Math.max(...legs.map(l => Math.max(...l.map(p => wind(p[2])))));
+
+function planLines(start, waypoints, branch) {
+  let best = null, bestScore = null;
+  for (const c of lineCombos(start, waypoints, branch)) {
+    const lastLeg = c[c.length - 1], worst = worstWind(c);
+    const sc = [worst > G.j1Limit ? 1 : 0, wind(lastLeg[lastLeg.length - 1][2]), worst];
+    if (!best || less(sc, bestScore)) { best = c; bestScore = sc; }
+  }
+  if (bestScore[0]) throw new WindingError(`Straight line would wind joint 1 to ${bestScore[2].toFixed(0)}°. ` +
+                                           'Press Park to unwind it first.');
+  return best;
+}
+
+/** Piece move: joint-move travel to the pick-up square in whichever pose keeps
+ *  the straight-line carry least wound, then the carry through its waypoints. */
+function planPieceJointTravel(start, pickXY, carryWaypoints, elbow) {
+  let best = null;
+  const travel = p => Math.max(Math.abs(p[0] - start[0]), Math.abs(p[1] - start[1]));
+  for (const branch of (elbow ? [elbow] : [1, -1])) {
+    let s = ik(pickXY[0], pickXY[1], branch);
+    if (!s) throw new PlanError('Target is out of reach.');
+    s = canon(...s);
+    for (const shift of [-360, 0, 360]) {
+      const pick = [s[0] + shift, s[1]];
+      for (const legs of lineCombos(pick, carryWaypoints, branch)) {
+        const worst = Math.max(wind(pick[0]), worstWind(legs));
+        const score = [worst > G.j1Limit ? 1 : 0, Math.max(0, worst - 180), travel(pick)];
+        if (!best || less(score, best.score)) best = { score, pick, carry: legs.flat() };
+      }
+    }
+  }
+  if (best.score[0]) throw new WindingError('No unwound way to make this move - press Park first.');
+  return [{ kind: 'joint', angles: best.pick }, { kind: 'line', points: best.carry }];
+}
+
+const folded = angles => Math.hypot(...tipOf(...angles)) < SQ() / 4;
+
+/** Mirrors MageHand._plan_legs. spec: { waypoints, piece, mode, elbow (0/1/-1),
+ *  exactJoints, targetJoints }. For a piece move waypoints = [pick-up, carry..., drop]. */
+function planMove(start, spec) {
+  let legs = null;
+  const flags = {};
+  let waypoints = spec.waypoints;
+  if (spec.mode === 'line') {
+    try {
+      if (spec.piece && (G.travelMode === 'joint' || folded(start))) {
+        legs = planPieceJointTravel(start, waypoints[0], waypoints.slice(1), spec.elbow);
+      } else if (!spec.piece && folded(start)) {
+        flags.fromRest = true;
+      } else {
+        const lines = planLines(start, waypoints, lineBranch(start, spec.elbow || null));
+        legs = spec.piece
+          ? [{ kind: 'line', points: lines[0] }, { kind: 'line', points: lines.slice(1).flat() }]
+          : lines.map(points => ({ kind: 'line', points }));
+      }
+    } catch (e) {
+      if (!(e instanceof WindingError) || !G.autoUnwind) throw e;
+      flags.unwound = true;
+      if (spec.piece) legs = planPieceJointTravel(start, waypoints[0], waypoints.slice(1), spec.elbow);
+    }
+  }
+  if (!legs) {
+    if (spec.piece && spec.mode === 'joint') waypoints = [waypoints[0], waypoints[waypoints.length - 1]];
+    legs = [];
+    let prev = start;
+    for (const [x, y] of waypoints) {
+      const s = spec.exactJoints || spec.targetJoints || solveForTarget(x, y, spec.elbow, prev);
+      if (!s) throw new PlanError('Target is out of reach.');
+      legs.push({ kind: 'joint', angles: s });
+      prev = s;
+    }
+  }
+  const finals = legs.map(l => (l.kind === 'joint' ? l.angles
+    : [l.points[l.points.length - 1][2], l.points[l.points.length - 1][3]]));
+  return { legs, finals, ...flags };
+}
+
+/** Tip path of a planned move, for drawing (joint legs are curves). */
+function routePath(start, plan) {
+  const path = [tipOf(...start)];
+  let prev = start;
+  for (const leg of plan.legs) {
+    if (leg.kind === 'joint') {
+      const [a, b] = [prev, leg.angles];
+      for (let i = 1; i <= 40; i++) path.push(tipOf(a[0] + (b[0] - a[0]) * i / 40, a[1] + (b[1] - a[1]) * i / 40));
+      prev = leg.angles;
+    } else {
+      for (const q of leg.points) path.push([q[0], q[1]]);
+      const last = leg.points[leg.points.length - 1];
+      prev = [last[2], last[3]];
+    }
+  }
+  return path;
+}
+
+// ---------------------------------------------------------------------------
+// Board, pieces and routing (also mirrors mage_hand.py)
+// ---------------------------------------------------------------------------
+const squareName = ([f, r]) => FILES[f] + (r + 1);
+const parseSquares = text => (text.toLowerCase().match(/[a-h][1-8]/g) || []).map(s => [FILES.indexOf(s[0]), +s[1] - 1]);
+const sameSq = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
+const key = ([f, r]) => `${f},${r}`;
+
+const board = {
+  localToRobot(lx, ly) {
+    const a = rad(G.rotation);
+    return [G.cx + lx * Math.cos(a) - ly * Math.sin(a), G.cy + lx * Math.sin(a) + ly * Math.cos(a)];
+  },
+  robotToLocal(x, y) {
+    const a = rad(G.rotation), dx = x - G.cx, dy = y - G.cy;
+    return [dx * Math.cos(a) + dy * Math.sin(a), -dx * Math.sin(a) + dy * Math.cos(a)];
+  },
+  centre([f, r]) { return this.localToRobot((f - (N - 1) / 2) * SQ(), (r - (N - 1) / 2) * SQ()); },
+  lattice([i, j]) { return this.localToRobot(i * SQ() / 2 - G.boardSize / 2, j * SQ() / 2 - G.boardSize / 2); },
+  corners([f, r]) {
+    const x0 = -G.boardSize / 2 + f * SQ(), y0 = -G.boardSize / 2 + r * SQ();
+    return [[x0, y0], [x0 + SQ(), y0], [x0 + SQ(), y0 + SQ()], [x0, y0 + SQ()]].map(p => this.localToRobot(...p));
+  },
+  outline() { const h = G.boardSize / 2; return [[-h, -h], [h, -h], [h, h], [-h, h]].map(p => this.localToRobot(...p)); },
+  squareAt(x, y) {
+    const [lx, ly] = this.robotToLocal(x, y);
+    const f = Math.floor((lx + G.boardSize / 2) / SQ()), r = Math.floor((ly + G.boardSize / 2) / SQ());
+    return f >= 0 && f < N && r >= 0 && r < N ? [f, r] : null;
+  },
+  reachable(sq) { const d = Math.hypot(...this.centre(sq)); return d >= REACH_MIN() && d <= REACH_MAX(); },
+};
+
+function parseFen(fen) {
+  const ranks = (fen || '').trim().split(' ')[0].split('/');
+  if (ranks.length !== N) throw new Error('a FEN placement needs 8 ranks separated by /');
+  const pieces = new Map();
+  ranks.forEach((row, i) => {
+    const rank = N - 1 - i;
+    let f = 0;
+    for (const ch of row) {
+      if (/\d/.test(ch)) f += +ch;
+      else if ('pnbrqkPNBRQK?'.includes(ch)) { if (f < N) pieces.set(key([f, rank]), ch); f++; }
+      else throw new Error(`unexpected '${ch}' in FEN`);
+    }
+    if (f !== N) throw new Error(`rank ${rank + 1} of the FEN doesn't have 8 squares`);
+  });
+  return pieces;
+}
+
+// Route lattice: points every half square, (0,0) = a1's outer corner. A moving
+// piece keeps at least half a square from every other piece's centre - which
+// is exactly what travelling along the lines between squares gives.
+const ROUTE_STEPS = [[1, 0, 100], [0, 1, 100], [-1, 0, 100], [0, -1, 100],
+                     [1, 1, 141], [-1, 1, 141], [-1, -1, 141], [1, -1, 141]];
+const CLEARANCE = 1 - 1e-9;
+
+function segmentClear(a, b, obstacles) {
+  const [ax, ay] = a, dx = b[0] - ax, dy = b[1] - ay, length2 = dx * dx + dy * dy;
+  for (const [ox, oy] of obstacles) {
+    let t = length2 ? ((ox - ax) * dx + (oy - ay) * dy) / length2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const px = ax + t * dx - ox, py = ay + t * dy - oy;
+    if (Math.sqrt(px * px + py * py) < CLEARANCE) return false;
+  }
+  return true;
+}
+
+class MinHeap {               // ordered by [cost, seq], like Python's heapq with (cost, seq, p)
+  constructor() { this.a = []; }
+  get size() { return this.a.length; }
+  lt(x, y) { return x[0] < y[0] || (x[0] === y[0] && x[1] < y[1]); }
+  push(v) {
+    const a = this.a; a.push(v);
+    for (let i = a.length - 1; i > 0;) { const p = (i - 1) >> 1; if (!this.lt(a[i], a[p])) break; [a[i], a[p]] = [a[p], a[i]]; i = p; }
+  }
+  pop() {
+    const a = this.a, top = a[0], last = a.pop();
+    if (a.length) {
+      a[0] = last;
+      for (let i = 0; ;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i;
+        if (l < a.length && this.lt(a[l], a[m])) m = l;
+        if (r < a.length && this.lt(a[r], a[m])) m = r;
+        if (m === i) break;
+        [a[i], a[m]] = [a[m], a[i]]; i = m;
+      }
+    }
+    return top;
+  }
+}
+
+function findRoute(frm, to, occupied, pointOk, extraObstacles = []) {
+  const start = [2 * frm[0] + 1, 2 * frm[1] + 1], goal = [2 * to[0] + 1, 2 * to[1] + 1];
+  const obstacles = occupied.slice().sort((p, q) => p[0] - q[0] || p[1] - q[1]).map(([f, r]) => [2 * f + 1, 2 * r + 1])
+    .concat(extraObstacles);
+  if (segmentClear(start, goal, obstacles)) return [start, goal];
+  const limit = 2 * N, k = p => p[0] * 100 + p[1], same = (p, q) => p[0] === q[0] && p[1] === q[1];
+  const nodeOk = p => {
+    if (same(p, start) || same(p, goal)) return true;
+    if (p[0] < 0 || p[0] > limit || p[1] < 0 || p[1] > limit) return false;
+    if (pointOk && !pointOk(p)) return false;
+    for (const [ox, oy] of obstacles) if (Math.sqrt((p[0] - ox) ** 2 + (p[1] - oy) ** 2) < CLEARANCE) return false;
+    return true;
+  };
+  const dist = new Map([[k(start), 0]]), prev = new Map(), heap = new MinHeap();
+  heap.push([0, 0, start]);
+  let seq = 0;
+  while (heap.size) {
+    const [cost, , p] = heap.pop();
+    if (same(p, goal)) break;
+    if (cost > dist.get(k(p))) continue;
+    for (const [dx, dy, w] of ROUTE_STEPS) {
+      const q = [p[0] + dx, p[1] + dy];
+      if (!nodeOk(q) || !segmentClear(p, q, obstacles)) continue;
+      const nc = cost + w;
+      if (!dist.has(k(q)) || nc < dist.get(k(q))) { dist.set(k(q), nc); prev.set(k(q), p); seq++; heap.push([nc, seq, q]); }
+    }
+  }
+  if (!dist.has(k(goal))) throw new PlanError(`No clear path from ${squareName(frm)} to ${squareName(to)} around the other pieces.`);
+  const path = [goal];
+  while (!same(path[path.length - 1], start)) path.push(prev.get(k(path[path.length - 1])));
+  path.reverse();
+  const out = [path[0]];
+  for (let i = 0; i < path.length - 1;) {
+    let j = path.length - 1;
+    while (j > i + 1 && !segmentClear(path[i], path[j], obstacles)) j--;
+    out.push(path[j]); i = j;
+  }
+  return out;
+}
+const routePointOk = p => { const r = Math.hypot(...board.lattice(p)); return r >= REACH_MIN() && r <= REACH_MAX(); };
+
+// ---------------------------------------------------------------------------
+// Moonraker
+// ---------------------------------------------------------------------------
+const api = {
+  async req(method, path, body, raw = false) {
+    let r;
+    const isForm = body instanceof FormData;
+    try {
+      r = await fetch(API + path, {
+        method, body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
+        headers: body && !isForm ? { 'Content-Type': 'application/json' } : {},
+      });
+    } catch (e) { throw new Error(`Can't reach Moonraker (${e.message})`); }
+    if (raw && r.ok) return r.text();
+    let j = null;
+    try { j = await r.json(); } catch (e) { /* empty body */ }
+    if (!r.ok) throw new Error(j?.error?.message || `HTTP ${r.status}`);
+    return j;
+  },
+  script(text) { return this.req('POST', '/printer/gcode/script', { script: text }); },
+  async mageHand() { return (await this.req('GET', '/printer/objects/query?mage_hand')).result.status.mage_hand; },
+  async hasModule() { return ((await this.req('GET', '/printer/objects/list')).result.objects || []).includes('mage_hand'); },
+  async dbGet() { return (await this.req('GET', `/server/database/item?namespace=${DB_NS}&key=${DB_KEY}`)).result.value; },
+  dbSet(value) { return this.req('POST', '/server/database/item', { namespace: DB_NS, key: DB_KEY, value }); },
+  readConfig(name) { return this.req('GET', `/server/files/config/${encodeURIComponent(name)}`, null, true); },
+  writeConfig(name, text) {
+    const form = new FormData();
+    form.append('root', 'config');
+    form.append('file', new Blob([text], { type: 'text/plain' }), name);
+    return this.req('POST', '/server/files/upload', form);
+  },
+  estop() { return this.req('POST', '/printer/emergency_stop'); },
+};
+
+/** Set the listed options inside the [mage_hand] section of a config file,
+ *  keeping everything else (and any trailing comments) as it was. */
+function patchConfig(text, values) {
+  const lines = text.split('\n');
+  const start = lines.findIndex(l => /^\[mage_hand\]\s*(#.*)?$/.test(l.trim()));
+  if (start < 0) throw new Error('No [mage_hand] section in mage_hand.cfg');
+  let end = lines.findIndex((l, i) => i > start && /^\[/.test(l));
+  if (end < 0) end = lines.length;
+  const done = new Set();
+  for (let i = start + 1; i < end; i++) {
+    const m = lines[i].match(/^(\w+)\s*[:=][^#]*?(\s+#.*)?$/);
+    if (m && m[1] in values) { lines[i] = `${m[1]}: ${values[m[1]]}${m[2] || ''}`; done.add(m[1]); }
+  }
+  const missing = Object.keys(values).filter(k => !done.has(k)).map(k => `${k}: ${values[k]}`);
+  lines.splice(start + 1, 0, ...missing);
+  return lines.join('\n');
+}
+
+const f3 = v => (+v).toFixed(3), f4 = v => (+v).toFixed(4);
+const speedArgs = () => ` TIP_SPEED=${f3(S.tipSpeed)} TIP_ACCEL=${f3(S.tipAccel)}` +
+                        ` JOINT_SPEED=${f3(S.jointSpeed)} JOINT_ACCEL=${f3(S.jointAccel)}`;
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+const state = {
+  module: false, motorPose: [0, 180], poseKnown: false, livePose: null,
+  target: [0, 180], pieces: new Map(), captured: [],
+  selectMode: 'single', selected: null, from: null, to: null, hover: null,
+  move: null, plan: null, busy: false, geomDirty: false,
+};
+const pieceAt = sq => state.pieces.get(key(sq));
+
+function applyStatus(m) {
+  if (!m) return;
+  const geomKeys = ['link1_length', 'link2_length', 'zero_joint1', 'zero_joint2', 'board_size',
+                    'board_centre', 'board_rotation', 'travel_mode', 'auto_unwind', 'segment_length',
+                    'joint1_limit', 'elbow', 'stepper1', 'stepper2'];
+  if (geomKeys.some(k => k in m)) {
+    state.moduleStatus = { ...(state.moduleStatus || {}), ...m };
+    applyModule(state.moduleStatus);
+    syncGeomInputs();
+  } else {
+    state.moduleStatus = { ...(state.moduleStatus || {}), ...m };
+  }
+  if (m.captured !== undefined) state.captured = m.captured;
+  if (m.board !== undefined) {
+    try { state.pieces = parseFen(m.board); el.fenInput.placeholder = m.board; } catch (e) { /* ignore */ }
+  }
+  if (m.joints && !state.busy) { state.motorPose = m.joints; state.poseKnown = true; }
+}
+
+let saveTimer = null;
+function saveSettings() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try { await api.dbSet(S); } catch (e) {
+      try { localStorage.setItem('mage_hand_settings', JSON.stringify(S)); } catch (e2) { /* ignore */ }
+    }
+  }, 800);
+}
+async function loadSettings() {
+  let saved = null;
+  try { saved = await api.dbGet(); } catch (e) {
+    try { saved = JSON.parse(localStorage.getItem('mage_hand_settings') || 'null'); } catch (e2) { /* ignore */ }
+  }
+  if (saved && typeof saved === 'object') for (const k of Object.keys(DEFAULTS)) if (k in saved) S[k] = saved[k];
+}
+
+// ---------------------------------------------------------------------------
+// Building a move: the Klipper command plus the matching plan for the preview
+// ---------------------------------------------------------------------------
+const elbowNum = () => (S.elbow === 'auto' ? 0 : +S.elbow);
+const elbowWord = () => ({ auto: 'auto', 1: 'positive', '-1': 'negative' }[S.elbow]);
+
+function checkReach(sq) {
+  const c = board.centre(sq);
+  if (Math.hypot(...c) > REACH_MAX()) throw new PlanError(`${squareName(sq)} is out of reach - adjust the board placement.`);
+  return c;
+}
+
+/** Returns { cmd, spec, label, routed, partial } or null, or throws PlanError. */
+function buildMove() {
+  const mode = S.moveType;
+  if (state.selectMode === 'piece') {
+    if (!state.from) return null;
+    const pick = checkReach(state.from);
+    if (!state.to) return { partial: true, spec: { waypoints: [pick], piece: false, mode, elbow: elbowNum() } };
+    const [fn, tn] = [squareName(state.from), squareName(state.to)];
+    if (pieceAt(state.to))
+      throw new PlanError(`${tn} is occupied - captures aren't supported yet. Move or remove that piece first.`);
+    const drop = checkReach(state.to);
+    let carry = [drop], routed = false;
+    const route = S.routePieces ? 'auto' : 'direct';
+    if (route === 'auto' && mode === 'line') {
+      const others = [...state.pieces.keys()].map(k => k.split(',').map(Number)).filter(sq => !sameSq(sq, state.from));
+      const r = findRoute(state.from, state.to, others, routePointOk, state.captured.map(c => [c[0], c[1]]));
+      if (r.length > 2) { carry = r.slice(1, -1).map(p => board.lattice(p)).concat([drop]); routed = true; }
+    }
+    return {
+      cmd: `MOVE_PIECE FROM=${fn} TO=${tn} MODE=${mode} ELBOW=${elbowWord()} ROUTE=${route}` + speedArgs(),
+      spec: { waypoints: [pick, ...carry], piece: true, mode, elbow: elbowNum() },
+      label: ` ${fn} → ${tn}`, routed,
+    };
+  }
+  if (state.selectMode === 'single' && state.selected) {
+    const c = checkReach(state.selected);
+    return {
+      cmd: `MOVE_TO_SQUARE SQUARE=${squareName(state.selected)} MODE=${mode} ELBOW=${elbowWord()}` + speedArgs(),
+      spec: { waypoints: [c], piece: false, mode, elbow: elbowNum() },
+      label: ` to ${squareName(state.selected)}`,
+    };
+  }
+  if (state.selectMode === 'edit' || state.selectMode === 'game') return null;
+  // Manual pose (dragged arm / typed angles): MOVE_JOINTS, as the module handles it
+  const [a1, a2] = state.target, j2 = canon(a1, a2)[1];
+  if (Math.hypot(a1 - state.motorPose[0], j2 - state.motorPose[1]) < 0.01) return null;
+  return {
+    cmd: `MOVE_JOINTS J1=${f4(a1)} J2=${f4(j2)} MODE=${mode}` + speedArgs(),
+    spec: { waypoints: [tipOf(a1, j2)], piece: false, mode,
+            elbow: mode === 'line' ? (elbowBranch(j2) || G.elbowDefault) : G.elbowDefault,
+            exactJoints: mode === 'joint' ? [a1, j2] : null, targetJoints: mode === 'line' ? [a1, j2] : null },
+    label: '',
+  };
+}
+
+function describePlan(plan, routed) {
+  const kinds = plan.legs.map(l => l.kind);
+  let s = !kinds.includes('line') ? (kinds.length > 1 ? 'joint moves' : 'joint move')
+    : kinds.includes('joint') ? 'joint travel, straight-line carry' : 'straight line';
+  if (routed) s += ', routed along the square edges';
+  if (plan.unwound) s += ' - unwinding joint 1, as a straight line would over-wind it';
+  if (plan.fromRest) s += ' out of the rest pose';
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const el = {
+  canvas: $('board'), status: $('status'), send: $('sendBtn'), pose: $('pose'),
+  targetInfo: $('targetInfo'), squareInput: $('squareInput'), fenInput: $('fenInput'),
+  j1: $('j1'), j2: $('j2'), connDot: $('connDot'), connText: $('connText'), boardInfo: $('boardInfo'),
+};
+function setStatus(text, isErr = false) { el.status.textContent = text; el.status.className = isErr ? 'err' : ''; }
+function setConn(ok, text) { el.connDot.className = 'dot ' + (ok ? 'ok' : 'bad'); el.connText.textContent = text; }
+function syncSeg(id, value) {
+  for (const b of document.querySelectorAll(`#${id} button`)) b.classList.toggle('on', b.dataset.v === value);
+}
+function syncGeomInputs() {
+  if (state.geomDirty) return;            // don't overwrite what the user is typing
+  $('boardSize').value = +G.boardSize.toFixed(2);
+  $('offsetX').value = +G.cx.toFixed(2);
+  $('offsetY').value = +G.cy.toFixed(2);
+  $('rotation').value = +G.rotation.toFixed(2);
+  el.boardInfo.textContent = `${SQ().toFixed(2)} mm squares · max reach ${REACH_MAX().toFixed(0)} mm`;
+}
+
+function bindSettings() {
+  for (const input of document.querySelectorAll('[data-setting]')) {
+    const k = input.dataset.setting;
+    if (input.type === 'checkbox') input.checked = !!S[k]; else input.value = S[k];
+    input.addEventListener('change', () => {
+      let v = input.type === 'checkbox' ? input.checked : input.type === 'number' ? parseFloat(input.value) : input.value;
+      if (input.type === 'number' && !Number.isFinite(v)) { input.value = S[k]; return; }
+      S[k] = v; saveSettings(); refresh();
+    });
+  }
+  syncSeg('moveType', S.moveType);
+  document.querySelectorAll('#moveType button').forEach(b => b.addEventListener('click', () => {
+    S.moveType = b.dataset.v; syncSeg('moveType', S.moveType); saveSettings(); refresh();
+  }));
+  document.querySelectorAll('#selectMode button').forEach(b => b.addEventListener('click', () => {
+    state.selectMode = b.dataset.v; syncSeg('selectMode', state.selectMode);
+    el.squareInput.placeholder = { single: 'e.g. e4', piece: 'e.g. e2e4', edit: 'e.g. e4', game: 'e.g. e2e4' }[state.selectMode];
+    el.squareInput.value = '';
+    clearSelection();
+    setStatus({ single: 'Click a square, then Send to motors.',
+                piece: 'Click the square to pick up from, then the square to move to.',
+                edit: 'Click squares to place the piece chosen under Pieces (click again to remove it).',
+                game: game.id ? gameHint(true) : 'Start a Lichess game first.' }[state.selectMode]);
+  }));
+  for (const input of document.querySelectorAll('[data-geom]')) {
+    input.addEventListener('input', () => { state.geomDirty = true; });
+    input.addEventListener('change', applyGeometry);
+  }
+}
+
+function selectedSquares() {
+  if (state.selectMode === 'piece') return [state.from, state.to].filter(Boolean);
+  return state.selectMode === 'single' && state.selected ? [state.selected] : [];
+}
+function clearSelection() { state.selected = state.from = state.to = null; refresh(); }
+
+function clickSquare(sq) {
+  if (state.selectMode === 'edit') return editSquare(sq);
+  if (state.selectMode === 'game') return gameClick(sq);
+  if (state.selectMode === 'piece') {
+    if (!state.from || state.to) { state.from = sq; state.to = null; }
+    else if (!sameSq(sq, state.from)) state.to = sq;
+    el.squareInput.value = squareName(state.from) + (state.to ? squareName(state.to) : '');
+  } else {
+    state.selected = sq;
+    el.squareInput.value = squareName(sq);
+  }
+  refresh();
+}
+
+function setTargetAngles(a1, a2) {
+  state.target = [a1, a2];
+  el.j1.value = a1.toFixed(2);
+  el.j2.value = a2.toFixed(2);
+}
+
+/** Recompute the move for the current selection and update the UI. */
+function refresh() {
+  state.move = null; state.plan = null;
+  let ready = false, info = '';
+  if (!state.module) {
+    info = '<span class="err">Klipper has no [mage_hand] section, so moves are disabled.</span>';
+  } else if (state.selectMode === 'edit') {
+    info = 'Editing pieces: click a square to place the piece chosen under <b>Pieces</b>.';
+  } else if (state.selectMode === 'game') {
+    info = game.id ? gameHint() : 'Start a Lichess game (above) to play moves on the board.';
+  } else {
+    try {
+      const move = buildMove();
+      if (move) {
+        const plan = planMove(state.motorPose, move.spec);
+        state.move = move; state.plan = plan;
+        const fin = plan.finals[plan.finals.length - 1];
+        setTargetAngles(...fin);
+        const sqs = selectedSquares();
+        if (move.partial) {
+          info = `<b>${squareName(state.from)}</b> picked up from - now click the square to move to.`;
+          if (!pieceAt(state.from)) info += '<br><span class="warnText">No piece there in the board position.</span>';
+          setStatus(`Pick-up square ${squareName(state.from)} selected - click the destination.`);
+        } else {
+          info = sqs.length ? sqs.map(s => `<b>${squareName(s)}</b>`).join(' → ') : 'Manual pose';
+          info += `<br>Ends at J1 ${fin[0].toFixed(1)}°, J2 ${fin[1].toFixed(1)}°`;
+          if (state.selectMode === 'piece' && !pieceAt(state.from))
+            info += `<br><span class="warnText">${squareName(state.from)} has no piece in the board position.</span>`;
+          setStatus(`Ready: ${state.selectMode === 'piece' ? 'move piece' : 'move'}${move.label} (${describePlan(plan, move.routed)}).`);
+          ready = true;
+        }
+      } else if (state.selectMode !== 'edit' && !selectedSquares().length) {
+        info = '<span class="muted">No square selected (dragging the arm targets a manual pose).</span>';
+      }
+    } catch (e) {
+      if (!(e instanceof PlanError)) throw e;
+      const names = selectedSquares().map(s => `<b>${squareName(s)}</b>`).join(' → ');
+      info = `${names}${names ? '<br>' : ''}<span class="err">${e.message}</span>`;
+      setStatus(e.message, true);
+    }
+  }
+  el.targetInfo.innerHTML = info;
+  el.send.textContent = state.selectMode === 'piece' && state.from && state.to
+    ? `Move piece ${squareName(state.from)} → ${squareName(state.to)}` : 'Send to motors';
+  el.send.disabled = state.busy || !ready;
+  for (const id of ['parkBtn', 'zeroBtn', 'startPosBtn', 'clearBoardBtn'])
+    $(id).disabled = state.busy || !state.module;
+  for (const input of document.querySelectorAll('[data-geom]')) input.disabled = state.busy || !state.module;
+  $('saveCfgBtn').disabled = state.busy || !state.module || !state.geomUnsaved;
+  updatePose();
+  draw();
+}
+
+function updatePose() {
+  const [a1, a2] = state.motorPose, [x, y] = tipOf(a1, a2), sq = board.squareAt(x, y);
+  const wound = wind(a1) > 180, atRest = Math.abs(a1 - G.zero1) < 0.05 && Math.abs(a2 - G.zero2) < 0.05;
+  const park = $('parkBtn');
+  park.textContent = wound ? 'Unwind' : 'Park';
+  park.classList.toggle('warn', wound);
+  el.pose.innerHTML = `Joint 1 ${a1.toFixed(2)}°, Joint 2 ${a2.toFixed(2)}°` + (atRest ? ' <span class="muted">(rest pose)</span>' : '') +
+    `<br>Tip X ${x.toFixed(1)}, Y ${y.toFixed(1)} mm${sq && !atRest ? ` (over ${squareName(sq)})` : ''}` +
+    (state.poseKnown ? '' : ' <i class="muted">(not read from Klipper yet)</i>') +
+    (wound ? `<br><span class="warnText">Joint 1 is wound ${a1 - G.zero1 > 0 ? '+' : ''}${(a1 - G.zero1).toFixed(0)}° - ` +
+             'press Unwind to bring it back.</span>' : '');
+}
+
+async function runJob(text, fn, ...args) {
+  if (state.busy) return { error: new Error('Busy - another command is running.') };
+  state.busy = true; refresh();
+  setStatus(text);
+  let result = null, error = null;
+  try { result = await fn(...args); } catch (e) { error = e; }
+  state.busy = false; state.livePose = null;
+  try { applyStatus(await api.mageHand()); } catch (e) { /* keep what we have */ }
+  if (result && result.clear) { state.from = state.to = null; el.squareInput.value = ''; }
+  if (!selectedSquares().length && result && result.pose) setTargetAngles(...state.motorPose);
+  refresh();
+  if (error) setStatus('Failed: ' + error.message, true);
+  else if (result) setStatus(result.message);
+  renderGame();
+  return { result, error };
+}
+
+const jobs = {
+  async readPosition() {
+    const m = await api.mageHand(); applyStatus(m);
+    return { message: `Read position: joint 1 ${m.joints[0].toFixed(2)}°, joint 2 ${m.joints[1].toFixed(2)}°.`, pose: true };
+  },
+  async move(move) {
+    await api.script(move.cmd);
+    const m = await api.mageHand();
+    const how = m.last_move_how ? ` (${m.last_move_how})` : '';
+    return { message: `${move.cmd.split(' MODE=')[0]} done${how}.`, pose: true, clear: move.spec.piece };
+  },
+  async park() {
+    await api.script(`MAGE_HAND_PARK JOINT_SPEED=${f3(S.jointSpeed)} JOINT_ACCEL=${f3(S.jointAccel)}`);
+    return { message: 'Parked at the rest pose (joint 1 unwound).', pose: true };
+  },
+  async setZero() {
+    await api.script('MAGE_HAND_SET_ZERO');
+    return { message: `Rest pose set: J1 ${G.zero1}°, J2 ${G.zero2}°.`, pose: true };
+  },
+  async disable() {
+    await api.script(`MANUAL_STEPPER STEPPER=${G.stepper1} GCODE_AXIS=\nMANUAL_STEPPER STEPPER=${G.stepper2} GCODE_AXIS=\n` +
+                     `MANUAL_STEPPER STEPPER=${G.stepper1} ENABLE=0\nMANUAL_STEPPER STEPPER=${G.stepper2} ENABLE=0`);
+    return { message: 'Motors disabled. If the arm is moved by hand, put it at the rest pose and press Set zero.' };
+  },
+  async board(args, message) { await api.script(`SET_BOARD ${args}`); return { message }; },
+  async square(sq, piece) {
+    await api.script(`SET_SQUARE SQUARE=${squareName(sq)}${piece ? ` PIECE=${piece}` : ''}`);
+    return { message: piece ? `Placed ${piece} on ${squareName(sq)}.` : `Emptied ${squareName(sq)}.` };
+  },
+  async geometry(args) {
+    await api.script(`SET_MAGE_HAND ${args}`);
+    state.geomUnsaved = true;
+    return { message: 'Board updated (live until Klipper restarts) - press Save to mage_hand.cfg to keep it.' };
+  },
+  async chessMove(uci, ply) {
+    await api.script(`CHESS_MOVE MOVE=${uci} GAME=${game.id} PLY=${ply}` + speedArgs());
+    return { message: `Played move ${ply} (${uci}) on the board.` };
+  },
+  async newGame(id, ply, fen) {
+    await api.script(`CHESS_NEW_GAME GAME=${id}` + (ply ? ` PLY=${ply}` : '') + (fen ? ` FEN=${fen}` : ''));
+    return { message: `The board is now following game ${id}.` };
+  },
+  async saveConfig() {
+    const text = await api.readConfig('mage_hand.cfg');
+    const v = { board_size: G.boardSize.toFixed(2), board_centre_x: G.cx.toFixed(2),
+                board_centre_y: G.cy.toFixed(2), board_rotation: G.rotation.toFixed(2) };
+    await api.writeConfig('mage_hand.cfg', patchConfig(text, v));
+    state.geomUnsaved = false;
+    return { message: 'Saved the board settings to mage_hand.cfg.' };
+  },
+};
+
+function editSquare(sq) {
+  const choice = $('placePiece').value, current = pieceAt(sq) || '';
+  runJob('Updating the board…', jobs.square, sq, current === choice ? '' : choice);
+}
+
+function applyGeometry() {
+  const vals = [...document.querySelectorAll('[data-geom]')].map(i => [i.dataset.geom, parseFloat(i.value)]);
+  if (vals.some(([, v]) => !Number.isFinite(v))) { state.geomDirty = false; syncGeomInputs(); return; }
+  state.geomDirty = false;
+  runJob('Updating the board…', jobs.geometry, vals.map(([k, v]) => `${k}=${v}`).join(' '));
+}
+
+function send() {
+  if (!state.move || state.move.partial) return;
+  runJob(`Moving${state.move.label}…`, jobs.move, state.move);
+}
+
+// ---------------------------------------------------------------------------
+// Chess: what a UCI move does to the position (mirrors CHESS_MOVE in Klipper)
+// ---------------------------------------------------------------------------
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+function toFen(pieces) {
+  const rows = [];
+  for (let r = N - 1; r >= 0; r--) {
+    let row = '', empty = 0;
+    for (let f = 0; f < N; f++) {
+      const ch = pieces.get(key([f, r]));
+      if (ch) { if (empty) { row += empty; empty = 0; } row += ch; } else empty++;
+    }
+    rows.push(row + (empty || ''));
+  }
+  return rows.join('/');
+}
+function applyUci(pieces, uci) {
+  const p = new Map(pieces), [frm, to] = parseSquares(uci.slice(0, 4)), promo = uci[4];
+  const piece = p.get(key(frm));
+  if (!piece) throw new Error(`no piece on ${uci.slice(0, 2)}`);
+  if (!p.has(key(to)) && 'Pp'.includes(piece) && frm[0] !== to[0]) p.delete(key([to[0], frm[1]]));   // en passant
+  p.delete(key(frm));
+  p.set(key(to), promo ? (piece === piece.toUpperCase() ? promo.toUpperCase() : promo) : piece);
+  if ('Kk'.includes(piece) && Math.abs(to[0] - frm[0]) === 2) {                                     // castling
+    const rf = [to[0] > frm[0] ? 7 : 0, frm[1]], rt = [(frm[0] + to[0]) / 2, frm[1]], rook = p.get(key(rf));
+    if (rook) { p.delete(key(rf)); p.set(key(rt), rook); }
+  }
+  return p;
+}
+const isWhite = ch => ch === ch.toUpperCase();
+
+// ---------------------------------------------------------------------------
+// Lichess (called straight from the browser; Lichess allows cross-origin calls)
+// ---------------------------------------------------------------------------
+const LICHESS = (new URLSearchParams(location.search).get('lichess') || 'https://lichess.org').replace(/\/$/, '');
+const TOKEN_KEY = 'mage_hand_lichess_token';
+const li = {
+  token: (() => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } })(),
+  me: null,
+  async req(method, path, form) {
+    let r;
+    try {
+      r = await fetch(LICHESS + path, {
+        method,
+        headers: { Authorization: `Bearer ${this.token}`,
+                   ...(form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}) },
+        body: form ? new URLSearchParams(form) : undefined,
+      });
+    } catch (e) { throw new Error(`Can't reach Lichess (${e.message})`); }
+    let j = null;
+    try { j = await r.json(); } catch (e) { /* empty body */ }
+    if (r.status === 401) throw new Error('Lichess rejected the token - check it has the board:play and challenge:write scopes.');
+    if (r.status === 429) throw new Error('Lichess says too many requests - wait a minute and try again.');
+    if (!r.ok) throw new Error((j && (j.error || j.message)) || `Lichess HTTP ${r.status}`);
+    return j;
+  },
+  account() { return this.req('GET', '/api/account'); },
+  challengeAi(level, color) { return this.req('POST', '/api/challenge/ai', { level, color }); },
+  move(id, uci) { return this.req('POST', `/api/board/game/${id}/move/${uci}`); },
+  resign(id) { return this.req('POST', `/api/board/game/${id}/resign`); },
+  abort(id) { return this.req('POST', `/api/board/game/${id}/abort`); },
+  /** Stream a Board API game as ndjson; calls onEvent per line until the game ends. */
+  async stream(id, onEvent, signal) {
+    const r = await fetch(`${LICHESS}/api/board/game/stream/${id}`,
+                          { headers: { Authorization: `Bearer ${this.token}` }, signal });
+    if (!r.ok) throw new Error(r.status === 404 ? `Lichess has no game ${id} for this account` : `Lichess HTTP ${r.status}`);
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (line) { try { onEvent(JSON.parse(line)); } catch (e) { console.warn('bad stream line', line); } }
+      }
+    }
+  },
+};
+
+const game = { id: null, color: null, white: '', black: '', moves: [], status: '', winner: null,
+               from: null, abort: null, syncNote: '', syncError: '', reconnect: null };
+const sleep = ms => new Promise(res => setTimeout(res, ms));
+const playerName = p => (p && p.aiLevel ? `Lichess bot (level ${p.aiLevel})` : (p && (p.name || p.id)) || '?');
+
+function gamePosition() {
+  let pos = parseFen(START_FEN);
+  for (const m of game.moves) pos = applyUci(pos, m);
+  return pos;
+}
+const myTurn = () => game.status === 'started' && ((game.moves.length % 2 === 0) === (game.color === 'white'));
+const boardSynced = () => state.moduleStatus && state.moduleStatus.game_id === game.id &&
+                          state.moduleStatus.game_ply === game.moves.length;
+
+function gameHint(short) {
+  if (game.status && game.status !== 'started') return 'The game is over - start a new one above.';
+  if (!boardSynced()) return 'Wait for the robot to catch up with the game…';
+  if (!myTurn()) return 'Waiting for the bot to move…';
+  return short ? 'Your move: click one of your pieces, then where it goes.'
+    : `Your move (${game.color}): click one of your pieces, then where it goes${game.from ? ` - ${squareName(game.from)} selected` : ''}.`;
+}
+
+function gameClick(sq) {
+  if (!game.id) return setStatus('Start a Lichess game first.', true);
+  if (state.busy || !boardSynced() || !myTurn()) return setStatus(gameHint(), true);
+  const pos = gamePosition(), pc = pos.get(key(sq));
+  const mine = pc && isWhite(pc) === (game.color === 'white');
+  if (mine) { game.from = sameSq(game.from, sq) ? null : sq; refresh(); return; }
+  if (!game.from) return setStatus('Click one of your own pieces first.', true);
+  const moving = pos.get(key(game.from));
+  let uci = squareName(game.from) + squareName(sq);
+  if ('Pp'.includes(moving) && (sq[1] === 7 || sq[1] === 0)) uci += $('liPromo').value;
+  game.from = null;
+  sendGameMove(uci);
+}
+
+async function sendGameMove(uci) {
+  if (!game.id || !myTurn() || !boardSynced()) return setStatus(gameHint(), true);
+  setStatus(`Sending ${uci} to Lichess…`);
+  try { await li.move(game.id, uci); setStatus(`Lichess accepted ${uci} - the robot will play it.`); }
+  catch (e) { setStatus(`Lichess didn't accept ${uci}: ${e.message}`, true); }
+  el.squareInput.value = '';
+  refresh();
+}
+
+/** Play any game moves the physical board doesn't have yet, one at a time. */
+let syncing = false;
+async function syncBoard() {
+  if (syncing || !game.id || !state.module) return;
+  syncing = true;
+  try {
+    for (;;) {
+      while (state.busy) await sleep(200);
+      const ms = state.moduleStatus || {};
+      if (ms.game_id !== game.id) { game.syncNote = 'not-tracking'; break; }
+      if (ms.game_ply >= game.moves.length) {
+        game.syncNote = toFen(state.pieces) === toFen(gamePosition()) ? 'synced' : 'mismatch';
+        game.syncError = '';
+        break;
+      }
+      const ply = ms.game_ply + 1, uci = game.moves[ply - 1];
+      game.syncNote = 'moving';
+      renderGame();
+      const out = await runJob(`Robot: playing move ${ply} (${uci})…`, jobs.chessMove, uci, ply);
+      if (out.error) { game.syncNote = 'error'; game.syncError = out.error.message; break; }
+    }
+  } finally { syncing = false; renderGame(); refresh(); }
+}
+
+function onGameEvent(ev) {
+  let st = null;
+  if (ev.type === 'gameFull') {
+    game.white = playerName(ev.white); game.black = playerName(ev.black);
+    if (li.me) game.color = ev.white && ev.white.id === li.me.id ? 'white' : 'black';
+    st = ev.state;
+  } else if (ev.type === 'gameState') st = ev;
+  if (!st) return;
+  game.moves = (st.moves || '').split(' ').filter(Boolean);
+  game.status = st.status; game.winner = st.winner || null;
+  renderGame(); refresh();
+  syncBoard();
+}
+
+async function attachGame(id) {
+  if (game.abort) game.abort.abort();
+  clearTimeout(game.reconnect);
+  Object.assign(game, { id, moves: [], status: '', winner: null, from: null, syncNote: '', syncError: '' });
+  const ctl = new AbortController();
+  game.abort = ctl;
+  renderGame();
+  try {
+    await li.stream(id, onGameEvent, ctl.signal);
+    // Lichess closes the stream when the game ends; reconnect if it dropped mid-game.
+    if (game.id === id && game.status === 'started') game.reconnect = setTimeout(() => attachGame(id), 3000);
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    setStatus(`Lichess game stream: ${e.message}`, true);
+    if (game.id === id && game.status === 'started') game.reconnect = setTimeout(() => attachGame(id), 5000);
+  }
+}
+
+function gameStatusText() {
+  if (!game.status) return 'Connecting to the game…';
+  const you = c => (c === game.color ? 'you' : 'the bot');
+  switch (game.status) {
+    case 'started': return myTurn() ? 'Your move.' : "The bot's move.";
+    case 'mate': return `Checkmate - ${you(game.winner)} won.`;
+    case 'resign': return `${game.winner === game.color ? 'The bot resigned - you won' : 'You resigned'}.`;
+    case 'stalemate': return 'Stalemate - draw.';
+    case 'draw': return 'Draw.';
+    case 'aborted': return 'Game aborted.';
+    case 'outoftime': case 'timeout': return `${you(game.winner)} won on time.`;
+    default: return `Game over (${game.status}).`;
+  }
+}
+
+function renderGame() {
+  const signedIn = !!li.me;
+  $('liSignedOut').hidden = signedIn; $('liSignedIn').hidden = !signedIn;
+  if (signedIn) $('liUser').innerHTML = `Signed in as <b>${li.me.username}</b>`;
+  const active = !!game.id && (!game.status || game.status === 'started');
+  $('liStartBtn').disabled = active || state.busy || !state.module;
+  $('liGame').hidden = !game.id;
+  if (!game.id) return;
+  const white = game.color === 'white' ? `${game.white} (you)` : game.white;
+  const black = game.color === 'black' ? `${game.black} (you)` : game.black;
+  $('liGameInfo').innerHTML = `<b>${white}</b> vs <b>${black}</b> · <a href="${LICHESS}/${game.id}" target="_blank" rel="noopener">${game.id}</a><br>${gameStatusText()}`;
+  const pairs = [];
+  for (let i = 0; i < game.moves.length; i += 2) pairs.push(`${i / 2 + 1}. ${game.moves[i]} ${game.moves[i + 1] || ''}`);
+  $('liMoves').textContent = pairs.join('  ') || 'No moves yet.';
+  const ms = state.moduleStatus || {}, fix = $('liFixBtn');
+  fix.hidden = true;
+  let sync = '';
+  if (game.syncNote === 'not-tracking') {
+    sync = `<span class="warnText">The board isn't following this game (it's on '${ms.game_id || 'none'}').</span>`;
+    fix.textContent = 'Follow this game on the board'; fix.hidden = false;
+  } else if (game.syncNote === 'moving') sync = `Robot playing move ${(ms.game_ply || 0) + 1} of ${game.moves.length}…`;
+  else if (game.syncNote === 'error') {
+    sync = `<span class="err">The robot stopped: ${game.syncError}</span>`;
+    fix.textContent = 'Retry'; fix.hidden = false;
+  } else if (game.syncNote === 'mismatch') {
+    sync = '<span class="warnText">The board position differs from the game.</span>';
+    fix.textContent = 'Use the game position'; fix.hidden = false;
+  } else if (game.syncNote === 'synced') sync = `Board in step with the game (${game.moves.length} moves).`;
+  $('liSync').innerHTML = sync;
+  $('liResignBtn').disabled = !active;
+  $('liResignBtn').textContent = game.moves.length < 2 ? 'Abort' : 'Resign';
+}
+
+async function signIn(token) {
+  li.token = token;
+  try {
+    li.me = await li.account();
+    try { localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* private mode */ }
+    setStatus(`Signed in to Lichess as ${li.me.username}.`);
+  } catch (e) { li.me = null; setStatus(e.message, true); }
+  renderGame();
+}
+
+async function startLichessGame() {
+  if (toFen(state.pieces) !== START_FEN || state.captured.length) {
+    if (!confirm('Set the pieces up in the start position (and clear the capture slots beside the board).\n\n' +
+                 'Is the board set up?')) return;
+    const r = await runJob('Setting up…', jobs.board, 'POSITION=start', 'Board set to the start position.');
+    if (r.error) return;
+  }
+  let g;
+  try { g = await li.challengeAi(S.liLevel, S.liColor); }
+  catch (e) { return setStatus(`Couldn't start the game: ${e.message}`, true); }
+  const r = await runJob('Starting…', jobs.newGame, g.id);
+  if (r.error) return;
+  state.selectMode = 'game'; syncSeg('selectMode', 'game');
+  setStatus(`Game ${g.id} started.`);
+  attachGame(g.id);
+}
+
+async function fixSync() {
+  if (game.syncNote === 'error') { game.syncNote = ''; return syncBoard(); }
+  const posFen = toFen(gamePosition());
+  if (game.syncNote === 'not-tracking') {
+    if (!game.moves.length) {
+      if (toFen(state.pieces) !== START_FEN &&
+          !confirm('Set the pieces up in the start position. Is the board set up?')) return;
+      await runJob('Following…', jobs.newGame, game.id, 0, toFen(state.pieces) !== START_FEN ? START_FEN : null);
+    } else {
+      if (!confirm(`Arrange the pieces as in the game after ${game.moves.length} moves (and clear the capture slots). ` +
+                   'Is the board set up like that?')) return;
+      await runJob('Following…', jobs.newGame, game.id, game.moves.length, posFen);
+    }
+  } else if (game.syncNote === 'mismatch') {
+    if (!confirm('Mark the board as being in the game position? Do this after arranging the pieces to match it.')) return;
+    await runJob('Updating…', jobs.newGame, game.id, game.moves.length, posFen);
+  }
+  syncBoard();
+}
+
+// ---------------------------------------------------------------------------
+// Canvas
+// ---------------------------------------------------------------------------
+const ctx = el.canvas.getContext('2d');
+let view = { scale: 1, ox: 0, oy: 0 };
+const toScreen = ([x, y]) => [view.ox + x * view.scale, view.oy - y * view.scale];
+const toWorld = (px, py) => [(px - view.ox) / view.scale, (view.oy - py) / view.scale];
+const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟', '?': '?' };
+
+function updateView(w, h) {
+  const ring = [[-2, -2], [18, -2], [18, 18], [-2, 18]].map(p => board.lattice(p));
+  const pts = [...board.outline(), ...ring, [-REACH_MAX(), -REACH_MAX()], [REACH_MAX(), REACH_MAX()]];
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const minX = Math.min(...xs) - 25, maxX = Math.max(...xs) + 25;
+  const minY = Math.min(...ys) - 25, maxY = Math.max(...ys) + 25;
+  const top = 34, side = 12, availW = w - 2 * side, availH = h - top - side;
+  const scale = Math.min(availW / (maxX - minX), availH / (maxY - minY));
+  view = { scale,
+           ox: side + (availW - (maxX - minX) * scale) / 2 - minX * scale,
+           oy: top + (availH - (maxY - minY) * scale) / 2 + maxY * scale };
+}
+function poly(points) {
+  ctx.beginPath();
+  points.forEach((p, i) => { const [x, y] = toScreen(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.closePath();
+}
+function line(a, b, color, width, dash = []) {
+  ctx.beginPath(); ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+  ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke(); ctx.setLineDash([]);
+}
+function dot([x, y], r, fill, stroke = '#fff', sw = 3) {
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fillStyle = fill; ctx.fill();
+  ctx.lineWidth = sw; ctx.strokeStyle = stroke; ctx.stroke();
+}
+function captureSlots(white) {      // mirrors capture_slots() in mage_hand.py
+  const out = [];
+  if (white) {
+    for (let r = 0; r < N; r++) out.push([2 * N + 1, 2 * r + 1]);
+    for (let f = N - 1; f >= 0; f--) out.push([2 * f + 1, -1]);
+  } else {
+    for (let r = N - 1; r >= 0; r--) out.push([-1, 2 * r + 1]);
+    for (let f = 0; f < N; f++) out.push([2 * f + 1, 2 * N + 1]);
+  }
+  return out;
+}
+function drawPiece(sq, ch) { drawPieceAt(board.centre(sq), ch); }
+function drawPieceAt(xy, ch, size = 1) {
+  const [x, y] = toScreen(xy), r = SQ() * view.scale * 0.33 * size, white = ch === ch.toUpperCase() && ch !== '?';
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
+  ctx.fillStyle = white ? 'rgba(255,255,255,.92)' : 'rgba(40,40,40,.92)'; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = white ? '#555' : '#000'; ctx.stroke();
+  ctx.fillStyle = white ? '#333' : '#f2f2f2';
+  ctx.font = `${Math.round(r * 1.3)}px "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans", sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText((GLYPH[ch.toLowerCase()] || '?') + '︎', x, y + r * 0.06);
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, w = el.canvas.clientWidth, h = el.canvas.clientHeight;
+  if (!w || !h) return;
+  if (el.canvas.width !== Math.round(w * dpr) || el.canvas.height !== Math.round(h * dpr)) {
+    el.canvas.width = Math.round(w * dpr); el.canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  updateView(w, h);
+
+  for (let f = 0; f < N; f++) for (let r = 0; r < N; r++) {
+    poly(board.corners([f, r]));
+    ctx.fillStyle = (f + r) % 2 === 0 ? '#b58863' : '#f0d9b5'; ctx.fill();
+    if (!board.reachable([f, r])) { ctx.fillStyle = 'rgba(214,69,65,.47)'; ctx.fill(); }
+  }
+  poly(board.outline()); ctx.lineWidth = 2; ctx.strokeStyle = '#5d4037'; ctx.stroke();
+
+  ctx.fillStyle = '#5d4037'; ctx.font = '600 12px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const edge = G.boardSize / 2 + 11;
+  for (let i = 0; i < N; i++) {
+    const c = (i - (N - 1) / 2) * SQ();
+    ctx.fillText(FILES[i], ...toScreen(board.localToRobot(c, -edge)));
+    ctx.fillText(String(i + 1), ...toScreen(board.localToRobot(-edge, c)));
+  }
+
+  // capture slots: the ring of squares beside the board
+  for (const pt of [...captureSlots(true), ...captureSlots(false)]) {
+    if (Math.hypot(...board.lattice(pt)) > REACH_MAX()) continue;
+    const [i, j] = pt, c = [[i - 1, j - 1], [i + 1, j - 1], [i + 1, j + 1], [i - 1, j + 1]].map(q => board.lattice(q));
+    poly(c); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(93,64,55,.25)'; ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  for (const [i, j, ch] of state.captured) drawPieceAt(board.lattice([i, j]), ch, 0.85);
+  // last game move
+  if (game.id && game.moves.length) {
+    const last = parseSquares(game.moves[game.moves.length - 1].slice(0, 4));
+    for (const sq of last) { poly(board.corners(sq)); ctx.fillStyle = 'rgba(255,214,0,.35)'; ctx.fill(); }
+  }
+  for (const [k, ch] of state.pieces) drawPiece(k.split(',').map(Number), ch);
+  if (state.selectMode === 'game' && game.from) {
+    poly(board.corners(game.from)); ctx.lineWidth = 4; ctx.strokeStyle = '#1565c0'; ctx.stroke();
+  }
+
+  const outline = (sq, color, width, dash = []) => {
+    poly(board.corners(sq)); ctx.setLineDash(dash); ctx.lineWidth = width; ctx.strokeStyle = color;
+    ctx.stroke(); ctx.setLineDash([]);
+  };
+  const piece = state.selectMode === 'piece';
+  if (state.hover && !sameSq(state.hover, state.selected)) outline(state.hover, '#3c6eaa', 2, [5, 4]);
+  if (state.selectMode === 'single' && state.selected) outline(state.selected, '#2e7d32', 4);
+  if (piece) for (const [sq, color, tag] of [[state.from, '#1565c0', 'FROM'], [state.to, '#2e7d32', 'TO']]) {
+    if (!sq) continue;
+    outline(sq, color, 4);
+    const [cx, cy] = toScreen(board.centre(sq));
+    ctx.fillStyle = color; ctx.font = '700 10px system-ui, sans-serif';
+    ctx.fillText(tag, cx, cy - SQ() * view.scale / 2 + 8);
+  }
+
+  const base = toScreen([0, 0]);
+  ctx.beginPath(); ctx.setLineDash([4, 4]); ctx.lineWidth = 1; ctx.strokeStyle = '#8a97a8';
+  ctx.arc(base[0], base[1], REACH_MAX() * view.scale, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+
+  const actual = state.livePose || state.motorPose;
+  const g = fk(...actual), gE = toScreen(g.elbow), gT = toScreen(g.tip);
+  line(base, gE, 'rgba(90,100,115,.38)', 11); line(gE, gT, 'rgba(90,100,115,.38)', 11);
+  const tgt = fk(...state.target), tE = toScreen(tgt.elbow), tT = toScreen(tgt.tip);
+  if (!state.livePose && state.plan && state.selectMode !== 'game') {
+    const path = routePath(state.motorPose, state.plan).map(toScreen);
+    ctx.beginPath(); ctx.setLineDash([6, 5]); ctx.lineWidth = 2; ctx.strokeStyle = '#2e7d32';
+    path.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p))); ctx.stroke(); ctx.setLineDash([]);
+  }
+  dot(gT, 7, 'rgba(90,100,115,.6)', '#fff', 2);
+
+  if (!state.livePose && state.selectMode !== 'game') {
+    line(base, tE, 'rgba(60,110,170,.82)', 13); line(tE, tT, 'rgba(209,123,53,.82)', 13);
+    dot(base, 11, '#283747'); dot(tE, 12, '#3c6eaa'); dot(tT, 12, '#d17b35');
+  } else {      // live, or in Game mode (no manual target): draw the actual arm
+    line(base, gE, 'rgba(60,110,170,.9)', 13); line(gE, gT, 'rgba(209,123,53,.9)', 13);
+    dot(base, 11, '#283747'); dot(gE, 12, '#3c6eaa'); dot(gT, 12, '#d17b35');
+  }
+  for (const sq of selectedSquares()) {
+    const [x, y] = toScreen(board.centre(sq));
+    line([x - 7, y], [x + 7, y], '#2e7d32', 2); line([x, y - 7], [x, y + 7], '#2e7d32', 2);
+  }
+}
+
+// pointer: click squares, drag the elbow / tip handles
+let press = null;
+el.canvas.addEventListener('pointerdown', e => {
+  if (state.busy) return;
+  const t = fk(...state.target), [ex, ey] = toScreen(t.elbow), [tx, ty] = toScreen(t.tip);
+  const hit = e.pointerType === 'touch' ? 26 : 18;
+  const joint = state.selectMode === 'edit' ? 0
+    : Math.hypot(e.offsetX - tx, e.offsetY - ty) <= hit ? 2 : Math.hypot(e.offsetX - ex, e.offsetY - ey) <= hit ? 1 : 0;
+  press = { x: e.offsetX, y: e.offsetY, joint, dragging: false };
+  el.canvas.setPointerCapture(e.pointerId);
+});
+el.canvas.addEventListener('pointermove', e => {
+  if (!press) {
+    const sq = board.squareAt(...toWorld(e.offsetX, e.offsetY));
+    if (!sameSq(sq, state.hover) && !(sq === null && state.hover === null)) { state.hover = sq; draw(); }
+    return;
+  }
+  if (!press.joint) return;
+  if (!press.dragging && Math.hypot(e.offsetX - press.x, e.offsetY - press.y) < 4) return;
+  press.dragging = true;
+  const [bx, by] = toScreen([0, 0]);
+  let [a1, a2] = state.target;
+  if (press.joint === 1) a1 = G.zero1 + wrap(deg(Math.atan2(by - e.offsetY, e.offsetX - bx)) - G.zero1);
+  else {
+    const [ex, ey] = toScreen(fk(a1, a2).elbow);
+    a2 = canon(a1, deg(Math.atan2(ey - e.offsetY, e.offsetX - ex)) - a1)[1];
+  }
+  state.selectMode = state.selectMode === 'piece' ? 'single' : state.selectMode;
+  syncSeg('selectMode', state.selectMode);
+  state.selected = state.from = state.to = null;
+  el.squareInput.value = '';
+  setTargetAngles(a1, a2);
+  refresh();
+});
+el.canvas.addEventListener('pointerup', e => {
+  if (press && !press.dragging) {
+    const sq = board.squareAt(...toWorld(e.offsetX, e.offsetY));
+    if (sq) clickSquare(sq);
+  }
+  press = null;
+});
+el.canvas.addEventListener('pointerleave', () => { if (!press && state.hover) { state.hover = null; draw(); } });
+new ResizeObserver(draw).observe(el.canvas);
+
+// ---------------------------------------------------------------------------
+// Live updates over Moonraker's websocket
+// ---------------------------------------------------------------------------
+const live = {
+  ws: null, axisMap: {}, livePos: null, nextId: 1,
+  connect() {
+    const url = API ? API.replace(/^http/, 'ws') + '/websocket'
+      : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/websocket`;
+    let ws;
+    try { ws = new WebSocket(url); } catch (e) { setConn(false, 'Websocket unavailable'); return; }
+    this.ws = ws;
+    ws.onopen = () => {
+      this.send('server.connection.identify', { client_name: 'mage-hand', version: '2.0', type: 'web', url: location.href });
+      this.subscribe();
+    };
+    ws.onmessage = ev => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.result && m.result.status) this.apply(m.result.status);
+      if (m.method === 'notify_status_update') this.apply(m.params[0]);
+      if (m.method === 'notify_klippy_ready') {
+        detectModule().then(() => { this.subscribe(); if (!state.busy) runJob('Reading arm position…', jobs.readPosition); });
+      }
+      if (m.method === 'notify_klippy_disconnected') setConn(false, 'Klipper disconnected');
+      if (m.method === 'notify_klippy_shutdown') setConn(false, 'Klipper shutdown - restart firmware in Fluidd');
+    };
+    ws.onclose = () => { setConn(false, 'Moonraker disconnected - retrying…'); setTimeout(() => this.connect(), 3000); };
+  },
+  send(method, params) {
+    if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify({ jsonrpc: '2.0', method, params, id: this.nextId++ }));
+  },
+  subscribe() {
+    this.send('printer.objects.subscribe', { objects: {
+      webhooks: ['state', 'state_message'], gcode_move: ['axis_map'], motion_report: ['live_position'],
+      ...(state.module ? { mage_hand: null } : {}) } });
+  },
+  apply(st) {
+    if (st.webhooks && st.webhooks.state) {
+      const s = st.webhooks.state;
+      setConn(s === 'ready', s === 'ready' ? 'Klipper ready' : `Klipper ${s}: ${st.webhooks.state_message || ''}`);
+    }
+    if (st.gcode_move && st.gcode_move.axis_map) this.axisMap = st.gcode_move.axis_map;
+    if (st.motion_report && st.motion_report.live_position) this.livePos = st.motion_report.live_position;
+    const m = this.axisMap, p = this.livePos;
+    // A/B carry motor positions while a move runs; joint angle = motor + zero
+    const pose = (AXIS1 in m && AXIS2 in m && p && p.length > Math.max(m[AXIS1], m[AXIS2]))
+      ? [p[m[AXIS1]] + G.zero1, p[m[AXIS2]] + G.zero2] : null;
+    if (pose) state.livePose = pose; else state.livePose = null;
+    if (st.mage_hand) { applyStatus(st.mage_hand); if (!state.busy) refresh(); return; }
+    draw();
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Wire up
+// ---------------------------------------------------------------------------
+$('squareForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const sqs = parseSquares(el.squareInput.value);
+  if (!sqs.length) return setStatus(`Enter squares like ${state.selectMode === 'piece' ? 'e2e4' : 'e4'}.`, true);
+  if (state.selectMode === 'game' && sqs.length >= 2) return sendGameMove(el.squareInput.value.trim().toLowerCase().replace(/[^a-h1-8qrbn]/g, ''));
+  if (state.selectMode === 'piece' && sqs.length >= 2) { [state.from, state.to] = sqs; refresh(); }
+  else clickSquare(sqs[0]);
+});
+for (const inp of [el.j1, el.j2]) inp.addEventListener('change', () => {
+  const a1 = parseFloat(el.j1.value), a2 = parseFloat(el.j2.value);
+  if (!Number.isFinite(a1) || !Number.isFinite(a2)) return;
+  if (state.selectMode === 'piece') { state.selectMode = 'single'; syncSeg('selectMode', 'single'); }
+  state.selected = state.from = state.to = null;
+  state.target = [a1, a2];
+  refresh();
+});
+el.send.addEventListener('click', send);
+document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !el.send.disabled) send(); });
+$('readBtn').addEventListener('click', () => runJob('Reading arm position…', jobs.readPosition));
+$('disableBtn').addEventListener('click', () => runJob('Disabling motors…', jobs.disable));
+$('parkBtn').addEventListener('click', () => {
+  state.selected = state.from = state.to = null; el.squareInput.value = '';
+  setTargetAngles(G.zero1, G.zero2);
+  runJob('Parking…', jobs.park);
+});
+$('zeroBtn').addEventListener('click', () => {
+  if (confirm('This does not move the motors. It tells Klipper the arm is at its rest pose ' +
+              `(joint 1 ${G.zero1}°, joint 2 ${G.zero2}°): link 1 pointing straight right (3 o'clock) and ` +
+              'link 2 folded back so its end is over the base pivot.\n\nOnly do this when the arm is exactly there. Continue?'))
+    runJob('Setting zero…', jobs.setZero);
+});
+$('estopBtn').addEventListener('click', async () => {
+  try { await api.estop(); setStatus('Emergency stop sent. Restart firmware (e.g. in Fluidd) to continue.', true); }
+  catch (e) { setStatus('E-stop failed: ' + e.message, true); }
+});
+$('startPosBtn').addEventListener('click', () => runJob('Setting up…', jobs.board, 'POSITION=start', 'Board set to the start position.'));
+$('clearBoardBtn').addEventListener('click', () => runJob('Clearing…', jobs.board, 'POSITION=empty', 'Board cleared.'));
+$('fenForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const fen = el.fenInput.value.trim().split(' ')[0];
+  if (!fen) return;
+  try { parseFen(fen); } catch (err) { return setStatus('Bad FEN: ' + err.message, true); }
+  runJob('Setting the board…', jobs.board, `FEN=${fen}`, 'Board position set.');
+  el.fenInput.value = '';
+});
+$('saveCfgBtn').addEventListener('click', () => runJob('Saving…', jobs.saveConfig));
+$('liTokenForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const t = $('liToken').value.trim();
+  if (t) { signIn(t); $('liToken').value = ''; }
+});
+$('liForgetBtn').addEventListener('click', () => {
+  try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+  li.token = ''; li.me = null;
+  if (game.abort) game.abort.abort();
+  game.id = null; renderGame(); refresh();
+});
+$('liStartBtn').addEventListener('click', startLichessGame);
+$('liFixBtn').addEventListener('click', fixSync);
+$('liResignBtn').addEventListener('click', async () => {
+  if (!game.id) return;
+  const abort = game.moves.length < 2;
+  if (!confirm(abort ? 'Abort this game?' : 'Resign this game?')) return;
+  try { await (abort ? li.abort(game.id) : li.resign(game.id)); }
+  catch (e) { setStatus(e.message, true); }
+});
+
+async function detectModule() {
+  try { state.module = await api.hasModule(); } catch (e) { state.module = false; }
+  if (state.module) {
+    try { const m = await api.mageHand(); state.moduleStatus = m; applyModule(m); applyStatus(m); } catch (e) { /* retry later */ }
+  } else setStatus("Klipper has no [mage_hand] section - install the Klipper module (see deploy.sh).", true);
+  syncGeomInputs();
+}
+
+(async function init() {
+  await loadSettings();
+  bindSettings();
+  await detectModule();
+  setTargetAngles(...state.motorPose);
+  refresh();
+  live.connect();
+  if (state.module) setStatus(`Ready. Board ${G.boardSize} mm, rest pose J1 ${G.zero1}° J2 ${G.zero2}°.`);
+  renderGame();
+  if (li.token) {
+    await signIn(li.token);
+    // Carry on with the game the board is following, if there is one.
+    const gid = state.moduleStatus && state.moduleStatus.game_id;
+    if (li.me && gid) { state.selectMode = 'game'; syncSeg('selectMode', 'game'); attachGame(gid); refresh(); }
+  }
+})();
+</script>
+</body>
+</html>
