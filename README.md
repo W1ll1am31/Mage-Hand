@@ -47,13 +47,16 @@ later.
 | Homing / endstops | **Not implemented.** Positions come from the motors being at the rest pose when Klipper starts |
 | Resetting the board after a game | **Not implemented.** You set the pieces up by hand |
 | Electromagnet (24 V, on the SKR Pico FAN1 header) | Switched by the module during piece moves; manual on/off button on the page. Tested in simulation, check on the real board |
+| Reed-switch sensors (64, on 4 × CD74HC4067 muxes, read by the Pi) | Read by the module; **Sensors** mode on the page for wiring tests. Not used for play yet. Tested against simulated GPIO only |
 
 ---
 
 ## Hardware and software stack
 
 - **Controller:** Raspberry Pi Zero running **Klipper**, **Moonraker** and **Fluidd** (installed with KIAUH).
-- **Motor board:** BTT SKR, connected to the Pi by UART serial.
+- **Motor board:** BTT SKR Pico V1.0, connected to the Pi by UART serial (`/dev/serial0`, `restart_method: command`).
+- **Electromagnet:** 24 V, on the SKR's FAN1 header (gpio17).
+- **Piece sensing:** a reed switch under every square, read through four CD74HC4067 16-channel multiplexers wired to the **Pi's** GPIO header (not the SKR).
 - **Arm:** two-link SCARA. Both links are **150 mm**: base axis to elbow axis, and elbow axis to end effector.
   - Each joint is a Klipper `[manual_stepper]` named `arm1` (base) and `arm2` (elbow). Positions are in **degrees**.
   - Maximum reach is 300 mm. The board's corners are about 283 mm from its centre, so **the base sits under the middle of the board**.
@@ -70,6 +73,9 @@ later.
 mage-hand/
 ├── README.md                      ← this file
 ├── deploy.sh                      ← copies everything to the Pi and restarts Klipper safely
+├── docs/
+│   ├── WIRING.md                  ← full wiring guide: power, UART, motors, magnet, muxes and reed switches
+│   └── wiring.svg                 ← wiring overview diagram
 ├── klipper/
 │   ├── mage_hand.py               ← the Klipper module ("extra"): kinematics, routing, chess, G-code commands
 │   └── mage_hand.cfg              ← example [mage_hand] config + PARK_ARM macro (installed once, then yours)
@@ -276,7 +282,53 @@ Then:
 - `MAGE_HAND_MAGNET STATE=on` (the page's button) switches it off again after `magnet_timeout`
   seconds (30), so a test can't leave the coil cooking. Set 0 to disable the timeout.
 
-### 4. Lichess (optional)
+### 4. Reed-switch sensors (optional)
+
+Full wiring, including the channel → square table and mechanical notes, is in
+[docs/WIRING.md](docs/WIRING.md).
+
+There's a reed switch under every square. They're read through four **CD74HC4067** 16-channel
+multiplexers wired to the **Pi Zero's GPIO header**. The Klipper module reads them directly through
+the Linux GPIO device (`/dev/gpiochip0`), so no extra service or library is needed.
+
+**Wiring** (BCM GPIO numbers, with the physical header pin in brackets; these are the defaults in
+the example config, and you can change them):
+
+| Multiplexer pin | Connect to |
+|---|---|
+| VCC | **3.3 V** (pin 1 or 17). Not 5 V: the Pi's pins are 3.3 V only |
+| GND, and **EN** | GND (pins 30, 34, 39…). EN low = always enabled |
+| S0, S1, S2, S3 (all four muxes in parallel) | GPIO 5 (29), 6 (31), 13 (33), 19 (35) |
+| SIG of mux 1 (files a + b) | GPIO 26 (37) |
+| SIG of mux 2 (files c + d) | GPIO 16 (36) |
+| SIG of mux 3 (files e + f) | GPIO 20 (38) |
+| SIG of mux 4 (files g + h) | GPIO 21 (40) |
+| C0–C15 | One side of a reed switch each. The other side of every switch goes to GND |
+
+- **Default channel order (`sensor_layout: up`):** C0–C7 are the first file, ranks 1–8 (C0 = a1,
+  C7 = a8). C8–C15 are the second file, ranks 1–8 (C8 = b1). `snake` runs the second file from 8
+  down to 1. `sensor_map` lists any other order in full.
+- The Pi's internal pull-ups hold each SIG high, so a closed switch (a piece) reads low.
+- Fit a 100 nF capacitor across VCC/GND at each mux. On long runs, 10 kΩ pull-ups from each SIG to
+  3.3 V make the readings steadier than the Pi's weak internal ones.
+- **Avoid GPIO 14/15** (the UART to the SKR). The module refuses them. Avoid pins used by anything
+  you've enabled in `config.txt` (I²C, SPI, 1-Wire).
+
+**Config** (in `[mage_hand]`):
+
+```ini
+sensor_select_pins: 5, 6, 13, 19     # S0, S1, S2, S3
+sensor_signal_pins: 26, 16, 20, 21   # SIG of mux 1, 2, 3, 4
+```
+
+Restart Klipper (or `./deploy.sh`), then:
+- In the console, `MAGE_HAND_SENSORS` prints a map of closed switches and the raw channels per mux.
+- On the page, use **Sensors** mode (see [The web page](#the-web-page)).
+
+If the GPIO can't be opened (wrong pin, permissions), Klipper still starts and the arm still
+works. The error shows on the page's Sensors card and in the console.
+
+### 5. Lichess (optional)
 
 1. Create a personal API token at lichess.org (account → API access tokens) with the scopes
    **`board:play`** and **`challenge:write`**. The link in the page's Lichess card opens that
@@ -344,6 +396,16 @@ It doesn't need a newer bash (it works with macOS's 3.2) and it passes `shellche
 | `pick_dwell` | 0.5 | Seconds to wait after switching on, before carrying |
 | `drop_dwell` | 0.3 | Seconds to wait after switching off, before moving away |
 | `pick_gcode`, `drop_gcode` | empty | Run your own G-code/macros instead of the magnet switching (Jinja templates work). If set, they **replace** the `magnet_pin` switching |
+| `sensor_select_pins` | none | 4 Pi GPIO (BCM) numbers for S0–S3, shared by every mux. Leave out for no sensors |
+| `sensor_signal_pins` | none | 1–4 Pi GPIO numbers: SIG of mux 1 (files a + b), mux 2 (c + d), mux 3 (e + f), mux 4 (g + h) |
+| `sensor_layout` | `up` | Channel order within a mux: `up` (C0–C7 = first file 1–8, C8–C15 = second file 1–8) or `snake` (second file 8–1) |
+| `sensor_map` | none | Explicit square for every channel: mux 1 C0…C15, then mux 2…; `-` = unused. Overrides `sensor_layout` |
+| `sensor_pull` | `up` | Pull resistor on the SIG inputs: `up` (switches to GND, closed = low), `down` (switches to 3.3 V) or `none` |
+| `sensor_invert` | False | Swap closed and open |
+| `sensor_chip` | `auto` | GPIO chip (`auto` = the SoC's own, `gpiochip0` on a Pi Zero) |
+| `sensor_settle_us` | 100 | µs to wait after changing channel before reading |
+| `sensor_rate` | 10 | Scans per second while scanning continuously |
+| `sensor_scan_timeout` | 300 | Seconds before continuous scanning stops by itself (the page keeps it going). 0 = never |
 | `segment_length` | 1 | mm per straight-line segment (about 0.01 mm path error). Raise to 2 if the host struggles |
 | `corner_velocity` | 2 | °/s joint speed change allowed between segments. Lower is smoother |
 | `joint1_limit` | 270 | Maximum joint 1 winding, in degrees from rest |
@@ -377,6 +439,8 @@ The example file also defines a **`PARK_ARM`** macro that calls `MAGE_HAND_PARK`
 | `SET_BOARD POSITION=start\|empty` / `SET_BOARD FEN=..` | Set the tracked board position. **Also clears the capture slots** |
 | `SET_SQUARE SQUARE=e4 [PIECE=N]` | Put a piece on a square, or empty it (`PNBRQK` white, `pnbrqk` black, `?` unknown) |
 | `SET_MAGE_HAND [BOARD_SIZE=] [BOARD_CENTRE_X=] [BOARD_CENTRE_Y=] [BOARD_ROTATION=]` | Change the board geometry until Klipper restarts. The page's "Save to mage_hand.cfg" makes it permanent |
+| `MAGE_HAND_SENSORS` | Read the reed switches once and print the map and raw channels |
+| `MAGE_HAND_SENSORS SCAN=on\|off [RATE=n]` | Scan continuously (for the page). Stops by itself after `sensor_scan_timeout` |
 | `MAGE_HAND_MAGNET STATE=on\|off` | Switch the magnet by hand (testing and calibration). `on` switches itself off after `magnet_timeout`. Piece moves leave it off |
 | `MAGE_HAND_STATUS` | Print joints, tip, square and board FEN |
 | `PARK_ARM` | Macro from `mage_hand.cfg` → `MAGE_HAND_PARK` |
@@ -390,6 +454,7 @@ The example file also defines a **`PARK_ARM`** macro that calls `MAGE_HAND_PARK`
 | Geometry | `link1_length`, `link2_length`, `zero_joint1`, `zero_joint2`, `board_size`, `board_centre`, `board_rotation` |
 | Motion settings | `mode`, `elbow`, `tip_speed`, `tip_accel`, `joint_speed`, `joint_accel`, `travel_mode`, `route`, `segment_length`, `joint1_limit`, `auto_unwind` |
 | Pieces, magnet and steppers | `magnet_pin`, `magnet` (true while on), `magnet_power`, `magnet_timeout`, `pick_gcode`, `drop_gcode`, `pick_dwell`, `drop_dwell`, `stepper1`, `stepper2` |
+| Sensors | `sensors_configured`, `sensors` (64 × `0`/`1`, index rank × 8 + file, so a1 = 0, h1 = 7, a2 = 8; `null` before the first read), `sensor_raw` (per-mux bitmask, bit n = channel Cn closed), `sensor_map` (square name per channel, mux-major), `sensor_pins`, `sensor_scanning`, `sensor_error` |
 | Last move | `last_move`, `last_move_how` |
 
 ---
@@ -424,7 +489,19 @@ Open `http://<pi-address>:8090/`.
     - **Piece move:** click FROM, then TO.
     - **Edit:** click squares to place or remove the piece chosen under *Pieces*.
     - **Game:** make your moves in a Lichess game.
+    - **Sensors:** test the reed-switch wiring. See the Sensors card below.
   - The elbow choice and the "route around other pieces" checkbox.
+- **Sensors** (only in Sensors mode). Entering the mode starts continuous scanning and leaving it stops it.
+  - **Board:** squares with a closed switch turn green. Each square shows its mux and channel (`3·C4` = mux 3, channel C4).
+    A square that just changed flashes blue.
+  - **Compare with the board position:** compares the switches with the tracked pieces. A closed switch
+    with no piece shows amber, and a piece over an open switch gets a red dashed outline. The card lists both.
+  - **Mux grid:** a cell per channel, lit when closed. Hover for its square and the S3–S0 select pattern.
+  - **Square details:** click a square or a cell to see its wiring.
+  - **Changes log:** shows every switch that opened or closed, newest first.
+  - **Testing tip:** walk a magnet across the board square by square. Each step should light the
+    square under it, and nothing else. A square that lights the wrong square, or none, points to a
+    swapped channel wire or a wrong `sensor_map`.
 - **Pieces:** Start position, Clear board, set a FEN, and the piece to place in Edit mode.
 - **Motion:** tip and joint speed and acceleration. These are saved per browser and sent with every command.
 - **Board:** size, centre and rotation are applied **live** (`SET_MAGE_HAND`). **Save to mage_hand.cfg** writes those four lines into the config file through Moonraker's file API, keeping the rest of the file.
@@ -585,6 +662,14 @@ The magnet switches within 0.1 mm of square centres.
 | "Straight line would wind joint 1…" | Only with `auto_unwind: False`. Press **Unwind** / run `MAGE_HAND_PARK` |
 | "A straight-line move can't flip the elbow" | Forced `ELBOW` disagrees with the current bend. Use a joint move or `ELBOW=auto` |
 | Jittery joint 1 | Check whether it also happens in a slow pure joint move (`MOVE_JOINTS … MODE=joint JOINT_SPEED=10`). If so, it's mechanical or the driver: binding (stick-slip), low microstepping, or no `interpolate` / stealthChop on the TMC driver. A belt reduction on joint 1 is the biggest improvement |
+| Sensors card: "No sensors configured" | Add `sensor_select_pins` and `sensor_signal_pins` to `[mage_hand]` and restart |
+| Sensors: `can't open /dev/gpiochip0: Permission denied` | Klipper's user isn't in the `gpio` group: `sudo usermod -aG gpio $USER`, then reboot |
+| Sensors: `can't claim GPIO …: Device or resource busy` | Something else is using a pin (an overlay in `config.txt`, another program). Pick other pins or free them |
+| A whole mux reads nothing (or everything) | Its SIG wire, or its VCC/GND/EN. EN must be tied to GND |
+| Squares light in the wrong place, in a pattern | Select lines swapped (e.g. S0/S1 swapped mixes up C1/C2): check the order matches `sensor_select_pins`. Reversed files: try `sensor_layout: snake` or set `sensor_map` |
+| One square never lights | That switch or its wire. Check the switch with a meter and a magnet |
+| Squares flicker | Add 10 kΩ pull-ups to 3.3 V on the SIG lines, or raise `sensor_settle_us` |
+| Every switch reads closed with no pieces | The pull is the wrong way round for your wiring: check `sensor_pull`, or set `sensor_invert: True` |
 | Magnet button says "No magnet configured" | Add `magnet_pin: magnet` to `[mage_hand]` and the `[output_pin magnet]` section, then restart |
 | `magnet_pin: can't find [output_pin …]` | The names don't match. `magnet_pin` takes the part after `output_pin ` |
 | `Pin 'gpio17' used multiple times` (or similar) | Another section (usually `[fan]`) uses FAN1. Remove it |
@@ -607,6 +692,7 @@ of December 2026, the newest features haven't been run on the real arm yet:
 - `CHESS_MOVE` with captures
 - Lichess games
 - the electromagnet
+- the reed-switch sensors
 
 Watch the first runs of those closely.
 
@@ -628,6 +714,15 @@ Watch the first runs of those closely.
 - **Electromagnet.**
   - Batch simulation: through a game with a capture, every pin switch landed within 0.1 mm of its square or capture slot, with the arm still for the dwell after each switch. A failing `pick_gcode` left the magnet off. A misspelt `magnet_pin` gave a clear config error.
   - Full stack with a 4 s timeout: the page button switched the pin on and off, the timeout switched it off after about 4 s, and the page indicator and the pin were both on during a routed piece move and off afterwards.
+- **Reed-switch sensors.**
+  - No Pi in the test setup, so an `LD_PRELOAD` library faked `/dev/gpiochip0`: four muxes whose
+    SIG output follows the select lines, reading a simulated set of switches (built against the real
+    kernel `linux/gpio.h`, so the module's ioctl numbers and struct layout were checked too).
+  - 200 random boards read back exactly, as did `snake` layout and an explicit `sensor_map`. Config errors were checked, and so were
+    a second claim of the same pins (refused while held) and pins released and re-claimed across `RESTART` / `FIRMWARE_RESTART`.
+  - Full stack with Playwright: Sensors mode starts and stops scanning, and the board, summary, mux grid,
+    picked-square details and change log were checked. "No sensors configured", a bad pin (Klipper stays ready, error shown) and the scan timeout were also tested.
+  - Two `CHESS_MOVE`s while scanning at 20 Hz: no timing errors.
 - **`deploy.sh`.** Run against a mock Pi over SSH (a `pi` user plus a stand-in Moonraker) for first install, upgrades, skipped restarts, `--nginx` and bad hosts. Passes `shellcheck`.
 
 The test harnesses lived in the development environment and aren't in this repo. The
@@ -652,6 +747,7 @@ recipes above are enough to rebuild them.
   - It checks `hasattr(stepper, "command_with_gcode_axis")` as a version check.
 
   Watch these on Klipper upgrades.
+- **The sensor GPIO code uses the Linux GPIO "v1" ioctls** (the ones Klipper's own Linux MCU uses), with hand-packed structs (`GpioLines`). The line handles are released on `klippy:disconnect`, because Klipper's restarts reuse the process and would otherwise find the pins busy.
 - **Python code changes need a full Klipper service restart.** `RESTART` doesn't reload Python. Use `deploy.sh`, which parks first.
 - **`M400` doesn't wait for `MANUAL_STEPPER … SYNC=0` moves.** If you ever go back to manual-stepper moves, add `MANUAL_STEPPER STEPPER=x SYNC=1` before anything that must wait. The module's current G1-based moves don't need it.
 
@@ -667,6 +763,8 @@ recipes above are enough to rebuild them.
 - **Squeezing between pieces:** routing assumes a piece can pass along the line between two occupied squares. With bases wider than half a square, pieces would touch.
 - **Lichess sync needs an open page.** A small service on the Pi (or the module talking to Lichess) would let games run with no browser open, at the cost of a token stored on the Pi.
 - **UCI move list:** the page shows moves in UCI (e2e4), not standard notation (e4).
+
+- **Sensors aren't used for play yet.** They're only shown in Sensors mode. Next steps could be: check that the board matches before each move, detect the player's move from the sensors (instead of clicking on the page), and spot a dropped or missed piece after the arm moves it.
 
 **Ideas:**
 - Calibration mode: visit 8–10 squares, nudge to exact, fit link lengths, zeros and placement, then write the config.
@@ -691,4 +789,5 @@ recipes above are enough to rebuild them.
 | | Live board geometry plus "Save to mage_hand.cfg" | Easier calibration without editing files and restarting |
 | | `CHESS_MOVE` in the module with idempotent `GAME`/`PLY` | Captures, castling, en passant and promotion in one place. Safe with several tabs |
 | | Lichess client in the browser | Lichess allows cross-origin calls, the token stays off the Pi, and no new service is needed |
+| | Reed-switch muxes on the Pi's GPIO, read by the module through `/dev/gpiochip0` | Plenty of free 3.3 V pins on the Pi (the SKR has few). Reading from the host is fast (one full scan takes a few ms) and needs no extra service. Shared select lines plus one SIG per mux reads four squares at once with 8 pins |
 | | Electromagnet as a Klipper `[output_pin]` switched by the module (`magnet_pin`) | Switching is timed on the motion queue; the module can force it off on failure; `shutdown_value` covers E-stop. A manual-on timeout protects the coil |

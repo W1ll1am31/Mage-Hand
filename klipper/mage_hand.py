@@ -16,6 +16,8 @@
 #                    (taken pieces go to capture slots beside the board), castling,
 #                    en passant and promotion
 #   CHESS_NEW_GAME GAME=<id> [PLY=0] [FEN=<placement>]   track a game (e.g. on Lichess)
+#   MAGE_HAND_SENSORS [SCAN=on|off] [RATE=<per s>]   read the reed switches under the
+#                    board (once, printing a map; or continuously for the web page)
 #   MAGE_HAND_STATUS
 # Move commands also accept MODE=line|joint, ELBOW=auto|positive|negative,
 # TIP_SPEED, TIP_ACCEL, JOINT_SPEED and JOINT_ACCEL to override the config.
@@ -39,11 +41,15 @@
 #
 # Copyright (C) 2026  Will
 # This file may be distributed under the terms of the GNU GPLv3 license.
+import errno
+import fcntl
 import heapq
 import json
 import logging
 import math
 import os
+import struct
+import time
 
 FILES = "abcdefgh"
 SQUARES = 8
@@ -447,6 +453,240 @@ def capture_slots(white):
 # ---------------------------------------------------------------------------
 # Klipper object
 # ---------------------------------------------------------------------------
+
+# --- Pi GPIO --------------------------------------------------------------
+# The reed-switch multiplexers hang off the Pi's own GPIO header. Klipper runs
+# on the Pi, so the module drives those pins directly through the Linux GPIO
+# character device (/dev/gpiochipN), using the same "v1" calls as Klipper's own
+# Linux MCU. No extra service or library is needed.
+GPIO_GET_CHIPINFO_IOCTL = 0x8044B401
+GPIO_GET_LINEHANDLE_IOCTL = 0xC16CB403
+GPIOHANDLE_GET_LINE_VALUES_IOCTL = 0xC040B408
+GPIOHANDLE_SET_LINE_VALUES_IOCTL = 0xC040B409
+GPIOHANDLE_REQUEST_INPUT = 1 << 0
+GPIOHANDLE_REQUEST_OUTPUT = 1 << 1
+GPIOHANDLE_REQUEST_BIAS_PULL_UP = 1 << 5
+GPIOHANDLE_REQUEST_BIAS_PULL_DOWN = 1 << 6
+GPIOHANDLE_REQUEST_SIZE = 364      # struct gpiohandle_request
+GPIOHANDLES_MAX = 64
+
+
+class GpioError(Exception):
+    pass
+
+
+def _cstr(buf):
+    return bytes(buf).split(b"\0", 1)[0].decode("ascii", "replace")
+
+
+def gpio_chip_info(path):
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+    try:
+        buf = bytearray(68)                     # struct gpiochip_info
+        fcntl.ioctl(fd, GPIO_GET_CHIPINFO_IOCTL, buf, True)
+        return _cstr(buf[0:32]), _cstr(buf[32:64]), struct.unpack_from("=I", buf, 64)[0]
+    finally:
+        os.close(fd)
+
+
+def find_gpio_chip(name):
+    """/dev path of the GPIO chip. 'auto' = the SoC's own GPIO (label pinctrl-...)."""
+    if name and name != "auto":
+        return name if name.startswith("/") else "/dev/" + name
+    for i in range(16):
+        path = "/dev/gpiochip%d" % (i,)
+        if not os.path.exists(path):
+            continue
+        try:
+            if gpio_chip_info(path)[1].startswith("pinctrl-"):
+                return path
+        except (IOError, OSError):
+            continue
+    return "/dev/gpiochip0"
+
+
+class GpioLines:
+    """A group of GPIO lines requested together (all inputs or all outputs)."""
+
+    def __init__(self, chip, offsets, output, bias="", label="mage_hand"):
+        self.n = len(offsets)
+        req = bytearray(GPIOHANDLE_REQUEST_SIZE)
+        struct.pack_into("=%dI" % (self.n,), req, 0, *offsets)
+        flags = GPIOHANDLE_REQUEST_OUTPUT if output else GPIOHANDLE_REQUEST_INPUT
+        if not output and bias == "up":
+            flags |= GPIOHANDLE_REQUEST_BIAS_PULL_UP
+        elif not output and bias == "down":
+            flags |= GPIOHANDLE_REQUEST_BIAS_PULL_DOWN
+        struct.pack_into("=I", req, 256, flags)
+        req[324:324 + len(label[:31])] = bytearray(label[:31].encode("ascii"))
+        struct.pack_into("=I", req, 356, self.n)
+        try:
+            chip_fd = os.open(chip, os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+        except (IOError, OSError) as e:
+            hint = (" - add Klipper's user to the gpio group (sudo usermod -aG gpio $USER)"
+                    " and reboot" if e.errno == errno.EACCES else "")
+            raise GpioError("can't open %s: %s%s" % (chip, e.strerror or e, hint))
+        try:
+            fcntl.ioctl(chip_fd, GPIO_GET_LINEHANDLE_IOCTL, req, True)
+        except (IOError, OSError) as e:
+            hint = (" - another program or overlay is using one of them"
+                    if e.errno == errno.EBUSY else "")
+            raise GpioError("can't claim GPIO %s on %s: %s%s"
+                            % (", ".join(str(o) for o in offsets), chip, e.strerror or e, hint))
+        finally:
+            os.close(chip_fd)
+        self.fd = struct.unpack_from("=i", req, 360)[0]
+        self.buf = bytearray(GPIOHANDLES_MAX)    # struct gpiohandle_data
+
+    def set(self, values):
+        for i, v in enumerate(values):
+            self.buf[i] = 1 if v else 0
+        fcntl.ioctl(self.fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, self.buf, True)
+
+    def get(self):
+        fcntl.ioctl(self.fd, GPIOHANDLE_GET_LINE_VALUES_IOCTL, self.buf, True)
+        return list(self.buf[:self.n])
+
+    def close(self):
+        if self.fd is not None and self.fd >= 0:
+            os.close(self.fd)
+        self.fd = None
+
+
+# --- reed switches --------------------------------------------------------
+MUX_CHANNELS = 16          # CD74HC4067: 16 channels, select lines S0..S3
+
+
+def default_sensor_map(muxes, layout):
+    """Square index (rank * 8 + file) for each mux channel, mux-major.
+    Mux m reads files 2m and 2m+1: C0-C7 = the first file, ranks 1-8; C8-C15 =
+    the second file, ranks 1-8 ('up') or 8-1 ('snake')."""
+    out = []
+    for m in range(muxes):
+        for c in range(MUX_CHANNELS):
+            f = 2 * m + (c // 8)
+            r = c % 8
+            if c >= 8 and layout == "snake":
+                r = 7 - r
+            out.append(r * SQUARES + f if f < SQUARES else None)
+    return out
+
+
+class ReedSensors:
+    """64 reed switches on CD74HC4067 multiplexers: S0-S3 shared by every mux,
+    one SIG input per mux. Scanning sets the select lines to each channel in
+    turn and reads every mux's SIG at once."""
+
+    def __init__(self, config):
+        self.select_pins = list(config.getintlist("sensor_select_pins", (), count=None))
+        self.signal_pins = list(config.getintlist("sensor_signal_pins", (), count=None))
+        self.configured = bool(self.select_pins or self.signal_pins)
+        self.select = self.signal = None
+        self.chip = ""
+        self.error = ""
+        self.raw = []
+        self.closed = None              # 64 x '0'/'1' (index rank * 8 + file) once read
+        self.scanning = False
+        self.scan_until = 0.
+        self.map = []
+        if not self.configured:
+            return
+        if len(self.select_pins) != 4:
+            raise config.error("[mage_hand] sensor_select_pins needs 4 GPIO numbers"
+                               " (S0, S1, S2, S3)")
+        if not 1 <= len(self.signal_pins) <= 4:
+            raise config.error("[mage_hand] sensor_signal_pins needs 1 to 4 GPIO numbers"
+                               " (SIG of mux 1, 2, 3, 4)")
+        pins = self.select_pins + self.signal_pins
+        if len(set(pins)) != len(pins):
+            raise config.error("[mage_hand] sensor pins: each GPIO can only be used once")
+        if set(pins) & {14, 15}:
+            raise config.error("[mage_hand] sensor pins: GPIO 14 and 15 are the Pi's UART"
+                               " (the serial link to the SKR) - pick other pins")
+        self.chip_name = config.get("sensor_chip", "auto")
+        self.pull = config.getchoice("sensor_pull", {"up": "up", "down": "down",
+                                                     "none": ""}, "up")
+        # A closed switch pulls SIG to the opposite of the pull resistor.
+        closed_low = self.pull != "down"
+        if config.getboolean("sensor_invert", False):
+            closed_low = not closed_low
+        self.closed_value = 0 if closed_low else 1
+        self.settle = config.getfloat("sensor_settle_us", 100., minval=0.) / 1e6
+        self.rate = config.getfloat("sensor_rate", 10., minval=0.5, maxval=50.)
+        self.scan_timeout = config.getfloat("sensor_scan_timeout", 300., minval=0.)
+        muxes = len(self.signal_pins)
+        layout = config.getchoice("sensor_layout", {"up": "up", "snake": "snake"}, "up")
+        text = config.get("sensor_map", "").replace(",", " ").split()
+        if text:
+            if len(text) != muxes * MUX_CHANNELS:
+                raise config.error("[mage_hand] sensor_map needs %d entries (mux 1 C0..C15,"
+                                   " then mux 2 ...), got %d" % (muxes * MUX_CHANNELS,
+                                                                  len(text)))
+            self.map = []
+            for t in text:
+                if t == "-":
+                    self.map.append(None)
+                    continue
+                sq = Board.parse(t)
+                if sq is None:
+                    raise config.error("[mage_hand] sensor_map: '%s' isn't a square"
+                                       " (use - for an unused channel)" % (t,))
+                self.map.append(sq[1] * SQUARES + sq[0])
+            used = [i for i in self.map if i is not None]
+            if len(set(used)) != len(used):
+                raise config.error("[mage_hand] sensor_map: a square is listed twice")
+        else:
+            self.map = default_sensor_map(muxes, layout)
+        self.raw = [0] * muxes
+
+    def open(self):
+        if self.signal is not None:
+            return
+        self.chip = find_gpio_chip(self.chip_name)
+        select = GpioLines(self.chip, self.select_pins, True, label="mage_hand select")
+        try:
+            self.signal = GpioLines(self.chip, self.signal_pins, False, self.pull,
+                                    label="mage_hand sensors")
+        except GpioError:
+            select.close()
+            raise
+        self.select = select
+        self.error = ""
+
+    def close(self):
+        for lines in (self.select, self.signal):
+            if lines is not None:
+                lines.close()
+        self.select = self.signal = None
+
+    def scan(self):
+        """Read every channel. Returns per-mux bitmasks (bit c = channel c closed)."""
+        self.open()
+        raw = [0] * len(self.signal_pins)
+        try:
+            for c in range(MUX_CHANNELS):
+                self.select.set([(c >> b) & 1 for b in range(4)])
+                if self.settle:
+                    time.sleep(self.settle)
+                for m, v in enumerate(self.signal.get()):
+                    if v == self.closed_value:
+                        raw[m] |= 1 << c
+        except (IOError, OSError) as e:
+            self.close()
+            raise GpioError("reading the sensors failed: %s" % (e.strerror or e,))
+        closed = ["0"] * (SQUARES * SQUARES)
+        for i, sq in enumerate(self.map):
+            if sq is not None and raw[i // MUX_CHANNELS] >> (i % MUX_CHANNELS) & 1:
+                closed[sq] = "1"
+        self.raw = raw
+        self.closed = "".join(closed)
+        return raw
+
+    def map_names(self):
+        return [Board.name((sq % SQUARES, sq // SQUARES)) if sq is not None else ""
+                for sq in self.map]
+
+
 class MageHand:
     MODES = ("line", "joint")
     ELBOWS = {"auto": 0, "positive": 1, "negative": -1, "1": 1, "-1": -1, "0": 0}
@@ -493,6 +733,10 @@ class MageHand:
         self.magnet = None
         self.reactor = self.printer.get_reactor()
         self.magnet_timer = self.reactor.register_timer(self._magnet_timeout_cb)
+        # Reed switches under the board (optional).
+        self.sensors = ReedSensors(config)
+        self.sensor_timer = self.reactor.register_timer(self._sensor_scan_cb)
+        self.sensor_names = self.sensors.map_names() if self.sensors.configured else []
         # Board position: saved to a small JSON file so it survives restarts.
         config_file = self.printer.get_start_args().get("config_file", "")
         default_state = os.path.join(os.path.dirname(os.path.abspath(config_file)),
@@ -505,6 +749,7 @@ class MageHand:
         self.last_move = self.last_move_how = ""
         self.gcode = self.printer.lookup_object("gcode")
         self.printer.register_event_handler("klippy:connect", self._handle_connect)
+        self.printer.register_event_handler("klippy:disconnect", self._handle_disconnect)
         for cmd, desc in (
                 ("MOVE_TO_SQUARE", "Move the arm tip to a chessboard square"),
                 ("MOVE_PIECE", "Move a piece: FROM square to TO square"),
@@ -518,6 +763,7 @@ class MageHand:
                 ("SET_MAGE_HAND", "Change board size/placement until the next restart"),
                 ("CHESS_MOVE", "Play a chess move (UCI, e.g. e2e4) on the board"),
                 ("CHESS_NEW_GAME", "Track a new game: GAME=<id> [PLY=] [FEN=]"),
+                ("MAGE_HAND_SENSORS", "Read the reed switches: [SCAN=on|off] [RATE=]"),
                 ("MAGE_HAND_STATUS", "Report the arm position")):
             self.gcode.register_command(cmd, getattr(self, "cmd_" + cmd), desc=desc)
 
@@ -529,10 +775,24 @@ class MageHand:
             if self.magnet is None:
                 raise self.printer.config_error(
                     "[mage_hand] magnet_pin: can't find [output_pin %s]" % (self.magnet_pin,))
+        if self.sensors.configured:
+            try:
+                self.sensors.open()
+            except GpioError as e:
+                # Not fatal: the arm still works, the page shows the error.
+                self.sensors.error = str(e)
+                logging.warning("mage_hand: sensors: %s", e)
         if not hasattr(self.stepper1, "command_with_gcode_axis"):
             raise self.printer.config_error(
                 "[mage_hand] needs a Klipper with MANUAL_STEPPER GCODE_AXIS support"
                 " (v0.13 or later). Please update Klipper.")
+
+    def _handle_disconnect(self):
+        # Klipper restarts reuse this process: release the GPIO lines so the next
+        # instance can claim them.
+        self.reactor.update_timer(self.sensor_timer, self.reactor.NEVER)
+        if self.sensors.configured:
+            self.sensors.close()
 
     def _lookup_stepper(self, name):
         obj = self.printer.lookup_object("manual_stepper " + name, None)
@@ -606,6 +866,70 @@ class MageHand:
         gcmd.respond_info("Mage Hand: magnet %s%s" % (
             "on" if on else "off",
             " (auto-off in %.0f s)" % (self.magnet_timeout,) if on and self.magnet_timeout else ""))
+
+    # --- reed switches ----------------------------------------------------
+    def _sensor_scan_cb(self, eventtime):
+        s = self.sensors
+        if not s.scanning:
+            return self.reactor.NEVER
+        if s.scan_until and eventtime > s.scan_until:
+            s.scanning = False
+            return self.reactor.NEVER
+        try:
+            s.scan()
+            s.error = ""
+        except GpioError as e:
+            s.error = str(e)
+            # Keep trying, slowly, so a loose connection shows up and recovers.
+            return eventtime + 2.
+        return eventtime + 1. / s.rate
+
+    def _sensor_report(self):
+        s = self.sensors
+        lines = ["Mage Hand sensors (# = switch closed, files a-h left to right):"]
+        for r in range(SQUARES - 1, -1, -1):
+            lines.append("%d | %s" % (r + 1, " ".join(
+                "#" if s.closed[r * SQUARES + f] == "1" else "." for f in range(SQUARES))))
+        for m, bits in enumerate(s.raw):
+            names = self.sensor_names[m * MUX_CHANNELS:(m + 1) * MUX_CHANNELS]
+            on = ["C%d%s" % (c, "=" + names[c] if names[c] else "")
+                  for c in range(MUX_CHANNELS) if bits >> c & 1]
+            lines.append("mux %d (GPIO %d): %s" % (m + 1, s.signal_pins[m],
+                                                   " ".join(on) if on else "none closed"))
+        return "\n".join(lines)
+
+    def cmd_MAGE_HAND_SENSORS(self, gcmd):
+        s = self.sensors
+        if not s.configured:
+            raise gcmd.error("No sensors configured: set sensor_select_pins and"
+                             " sensor_signal_pins in [mage_hand]")
+        rate = gcmd.get_float("RATE", None, minval=0.5, maxval=50.)
+        if rate is not None:
+            s.rate = rate
+        scan = gcmd.get("SCAN", None)
+        if scan is None:
+            try:
+                s.scan()
+                s.error = ""
+            except GpioError as e:
+                s.error = str(e)
+                raise gcmd.error("Mage Hand sensors: %s" % (e,))
+            gcmd.respond_info(self._sensor_report())
+            return
+        scan = scan.strip().lower()
+        if scan not in ("on", "off", "1", "0"):
+            raise gcmd.error("SCAN must be on or off")
+        if scan in ("on", "1"):
+            now = self.reactor.monotonic()
+            s.scanning = True
+            s.scan_until = now + s.scan_timeout if s.scan_timeout else 0.
+            self.reactor.update_timer(self.sensor_timer, self.reactor.NOW)
+            gcmd.respond_info("Mage Hand: scanning the sensors %.0f times a second%s" % (
+                s.rate, " for %.0f s" % (s.scan_timeout,) if s.scan_timeout else ""))
+        else:
+            s.scanning = False
+            self.reactor.update_timer(self.sensor_timer, self.reactor.NEVER)
+            gcmd.respond_info("Mage Hand: sensor scanning stopped")
 
     # --- board state ------------------------------------------------------
     def _load_pieces(self, start_position):
@@ -1094,6 +1418,15 @@ class MageHand:
             "segment_length": self.segment, "joint1_limit": self.joint1_limit,
             "auto_unwind": self.auto_unwind,
             "last_move": self.last_move, "last_move_how": self.last_move_how,
+            "sensors_configured": self.sensors.configured,
+            "sensors": self.sensors.closed if self.sensors.configured else None,
+            "sensor_raw": list(self.sensors.raw) if self.sensors.configured else [],
+            "sensor_map": self.sensor_names,
+            "sensor_pins": ({"select": self.sensors.select_pins,
+                             "signal": self.sensors.signal_pins}
+                            if self.sensors.configured else None),
+            "sensor_scanning": self.sensors.configured and self.sensors.scanning,
+            "sensor_error": self.sensors.error if self.sensors.configured else "",
         }
 
 

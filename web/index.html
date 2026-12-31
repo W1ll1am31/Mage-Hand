@@ -62,6 +62,20 @@
     margin-right: 6px; vertical-align: middle; }
   .dot.ok { background: #2e7d32; } .dot.bad { background: var(--red); }
   .dot.mag { background: #e53935; box-shadow: 0 0 0 3px rgba(229,57,53,.25); }
+  .dot.scan { background: #2e9e47; animation: pulse 1s ease-in-out infinite alternate; }
+  @keyframes pulse { from { opacity: 1; } to { opacity: .35; } }
+  .muxgrid { display: grid; grid-template-columns: auto repeat(16, 1fr); gap: 2px; margin-top: 8px;
+             font-size: 10px; align-items: center; }
+  .muxgrid .lbl { color: var(--muted); padding-right: 4px; white-space: nowrap; }
+  .muxgrid .hd { color: var(--muted); text-align: center; }
+  .muxgrid .ch { height: 16px; border: 1px solid var(--line); border-radius: 3px; background: #fff; cursor: pointer; }
+  .muxgrid .ch.on { background: #2e9e47; border-color: #1f7a35; }
+  .muxgrid .ch.unused { background: repeating-linear-gradient(45deg, #fff, #fff 3px, #eee 3px, #eee 6px); cursor: default; }
+  .muxgrid .ch.sel { outline: 2px solid #1565c0; outline-offset: 1px; }
+  .sensorlog { margin: 6px 0 0; padding: 0; list-style: none; font: 12px ui-monospace, Menlo, monospace;
+               max-height: 9.5em; overflow-y: auto; }
+  .sensorlog li { padding: 1px 0; }
+  .sensorlog .t { color: var(--muted); }
   @media (max-width: 860px) {
     .app { grid-template-columns: 1fr; height: auto; }
     .board-pane { height: 62vh; }
@@ -145,6 +159,7 @@
           <button data-v="piece">Piece move</button>
           <button data-v="edit">Edit</button>
           <button data-v="game">Game</button>
+          <button data-v="sensors">Sensors</button>
         </div>
         <form id="squareForm" class="row" style="margin-top:8px">
           <input id="squareInput" placeholder="e.g. e4" autocomplete="off" maxlength="8">
@@ -161,6 +176,25 @@
         <label class="check"><input type="checkbox" id="routePieces" data-setting="routePieces">
           Route pieces around other pieces (along the square edges)</label>
         <div id="targetInfo" class="info muted">No square selected.</div>
+      </section>
+
+      <section class="card" id="sensorCard" hidden>
+        <h2>Sensors (reed switches)</h2>
+        <div><span id="sensorDot" class="dot"></span><span id="sensorText" class="muted">Sensors</span></div>
+        <div class="row" style="margin-top:8px">
+          <button id="sensorScanBtn">Start scanning</button>
+          <button id="sensorOnceBtn">Read once</button>
+        </div>
+        <label class="check"><input type="checkbox" id="sensorLabels" data-setting="sensorLabels">
+          Show mux/channel on each square</label>
+        <label class="check"><input type="checkbox" id="sensorCompare" data-setting="sensorCompare">
+          Compare with the board position</label>
+        <div id="sensorSummary" class="info"></div>
+        <div id="muxGrid" class="muxgrid"></div>
+        <div id="sensorPick" class="info muted">Click a square (or a channel above) to see how it's wired.</div>
+        <div class="info" style="margin-top:10px"><b>Changes</b> <span class="muted">(newest first)</span>
+          <button id="sensorClearLog" style="float:right;padding:1px 8px;font-size:11px">Clear</button></div>
+        <ul id="sensorLog" class="sensorlog"><li class="muted">No changes yet.</li></ul>
       </section>
 
       <section class="card">
@@ -275,7 +309,8 @@ const REACH_MIN = () => Math.abs(G.link1 - G.link2);
 const API = (new URLSearchParams(location.search).get('moonraker') || '').replace(/\/$/, '');
 const DB_NS = 'mage_hand', DB_KEY = 'settings';
 const DEFAULTS = { tipSpeed: 50, tipAccel: 500, jointSpeed: 90, jointAccel: 180,
-                   moveType: 'line', elbow: 'auto', routePieces: true, liLevel: '3', liColor: 'white' };
+                   moveType: 'line', elbow: 'auto', routePieces: true, liLevel: '3', liColor: 'white',
+                   sensorLabels: true, sensorCompare: true };
 const S = { ...DEFAULTS };      // per-browser preferences, saved in Moonraker's database
 
 function applyModule(m) {
@@ -697,6 +732,7 @@ function applyStatus(m) {
   } else {
     state.moduleStatus = { ...(state.moduleStatus || {}), ...m };
   }
+  if (m.sensors !== undefined) sensorUpdate(m.sensors);
   if (m.captured !== undefined) state.captured = m.captured;
   if (m.board !== undefined) {
     try { state.pieces = parseFen(m.board); el.fenInput.placeholder = m.board; } catch (e) { /* ignore */ }
@@ -827,13 +863,16 @@ function bindSettings() {
   }));
   document.querySelectorAll('#selectMode button').forEach(b => b.addEventListener('click', () => {
     state.selectMode = b.dataset.v; syncSeg('selectMode', state.selectMode);
-    el.squareInput.placeholder = { single: 'e.g. e4', piece: 'e.g. e2e4', edit: 'e.g. e4', game: 'e.g. e2e4' }[state.selectMode];
+    el.squareInput.placeholder = { single: 'e.g. e4', piece: 'e.g. e2e4', edit: 'e.g. e4', game: 'e.g. e2e4',
+                                   sensors: 'e.g. e4' }[state.selectMode];
     el.squareInput.value = '';
     clearSelection();
     setStatus({ single: 'Click a square, then Send to motors.',
                 piece: 'Click the square to pick up from, then the square to move to.',
                 edit: 'Click squares to place the piece chosen under Pieces (click again to remove it).',
-                game: game.id ? gameHint(true) : 'Start a Lichess game first.' }[state.selectMode]);
+                game: game.id ? gameHint(true) : 'Start a Lichess game first.',
+                sensors: 'Sensors mode: put a magnet or piece on squares and watch them light up.' }[state.selectMode]);
+    sensorModeChanged();
   }));
   for (const input of document.querySelectorAll('[data-geom]')) {
     input.addEventListener('input', () => { state.geomDirty = true; });
@@ -850,6 +889,7 @@ function clearSelection() { state.selected = state.from = state.to = null; refre
 function clickSquare(sq) {
   if (state.selectMode === 'edit') return editSquare(sq);
   if (state.selectMode === 'game') return gameClick(sq);
+  if (state.selectMode === 'sensors') { sensors.pick = sq; renderSensors(); draw(); return; }
   if (state.selectMode === 'piece') {
     if (!state.from || state.to) { state.from = sq; state.to = null; }
     else if (!sameSq(sq, state.from)) state.to = sq;
@@ -877,6 +917,8 @@ function refresh() {
     info = 'Editing pieces: click a square to place the piece chosen under <b>Pieces</b>.';
   } else if (state.selectMode === 'game') {
     info = game.id ? gameHint() : 'Start a Lichess game (above) to play moves on the board.';
+  } else if (state.selectMode === 'sensors') {
+    info = 'Testing the reed switches - see the <b>Sensors</b> card below. Squares light up green when their switch is closed.';
   } else {
     try {
       const move = buildMove();
@@ -916,6 +958,7 @@ function refresh() {
     $(id).disabled = state.busy || !state.module;
   for (const input of document.querySelectorAll('[data-geom]')) input.disabled = state.busy || !state.module;
   updateMagnet();
+  renderSensors();
   $('saveCfgBtn').disabled = state.busy || !state.module || !state.geomUnsaved;
   updatePose();
   draw();
@@ -942,6 +985,184 @@ function updatePose() {
     (state.poseKnown ? '' : ' <i class="muted">(not read from Klipper yet)</i>') +
     (wound ? `<br><span class="warnText">Joint 1 is wound ${a1 - G.zero1 > 0 ? '+' : ''}${(a1 - G.zero1).toFixed(0)}° - ` +
              'press Unwind to bring it back.</span>' : '');
+}
+
+// ---------------------------------------------------------------------------
+// Reed-switch sensors (Sensors mode): 4 x CD74HC4067, mux m reads files 2m and 2m+1
+// ---------------------------------------------------------------------------
+const MUX_CH = 16;
+const sensors = { prev: null, log: [], flash: new Map(), pick: null, pickChan: null, rearm: null };
+const sensorStr = () => (state.moduleStatus || {}).sensors || null;
+const sensorClosed = sq => { const s = sensorStr(); return !!s && s[sq[1] * N + sq[0]] === '1'; };
+/** Mux/channel wiring of a square: { mux: 0-3, ch: 0-15 } or null. */
+function sensorWiring(sq) {
+  const i = ((state.moduleStatus || {}).sensor_map || []).indexOf(squareName(sq));
+  return i < 0 ? null : { mux: Math.floor(i / MUX_CH), ch: i % MUX_CH };
+}
+const chanLabel = w => `mux ${w.mux + 1} C${w.ch}`;
+const selBits = ch => [3, 2, 1, 0].map(b => (ch >> b) & 1).join('');
+
+function sensorUpdate(str) {
+  const prev = sensors.prev;
+  sensors.prev = str;
+  if (!str || !prev || str === prev) return;
+  const now = new Date(), t = now.toTimeString().slice(0, 8);
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === prev[i]) continue;
+    const sq = [i % N, Math.floor(i / N)], w = sensorWiring(sq);
+    sensors.log.unshift({ t, sq: squareName(sq), on: str[i] === '1', w: w ? chanLabel(w) : '' });
+    sensors.flash.set(i, performance.now());
+  }
+  sensors.log.length = Math.min(sensors.log.length, 40);
+  if (state.selectMode === 'sensors') requestAnimationFrame(flashLoop);
+}
+function flashLoop() {      // fade the "just changed" outlines
+  draw();
+  const now = performance.now();
+  for (const [i, t0] of sensors.flash) if (now - t0 > 1500) sensors.flash.delete(i);
+  if (sensors.flash.size && state.selectMode === 'sensors') requestAnimationFrame(flashLoop);
+}
+
+async function sensorCmd(args, quiet) {
+  try { await api.script('MAGE_HAND_SENSORS' + (args ? ' ' + args : '')); }
+  catch (e) { if (!quiet) setStatus('Sensors: ' + e.message, true); return false; }
+  return true;
+}
+function sensorModeChanged() {
+  const on = state.selectMode === 'sensors', ms = state.moduleStatus || {};
+  $('sensorCard').hidden = !on;
+  clearInterval(sensors.rearm); sensors.rearm = null;
+  if (on && ms.sensors_configured) {
+    sensorCmd('SCAN=on');
+    // The module stops scanning by itself after sensor_scan_timeout; keep it going while we watch.
+    sensors.rearm = setInterval(() => { if (!document.hidden) sensorCmd('SCAN=on', true); }, 120000);
+  } else if (!on && ms.sensor_scanning) sensorCmd('SCAN=off', true);
+  renderSensors(); draw();
+}
+// Leaving the page while scanning: stop it (best effort; the module's timeout covers the rest).
+window.addEventListener('pagehide', () => {
+  if (state.selectMode === 'sensors' && (state.moduleStatus || {}).sensor_scanning && navigator.sendBeacon)
+    navigator.sendBeacon(API + '/printer/gcode/script?script=' + encodeURIComponent('MAGE_HAND_SENSORS SCAN=off'));
+});
+
+function renderSensors() {
+  if (state.selectMode !== 'sensors') return;
+  const ms = state.moduleStatus || {}, str = sensorStr(), conf = !!ms.sensors_configured;
+  const scanning = !!ms.sensor_scanning, err = ms.sensor_error || '';
+  $('sensorDot').className = 'dot' + (err ? ' bad' : scanning ? ' scan' : conf ? ' ok' : '');
+  $('sensorText').className = conf && !err ? '' : err ? 'err' : 'muted';
+  $('sensorText').textContent = !state.module ? 'No Klipper module'
+    : !conf ? 'No sensors configured (sensor_select_pins / sensor_signal_pins in [mage_hand])'
+    : err ? err : scanning ? 'Scanning live' : 'Not scanning';
+  const btn = $('sensorScanBtn');
+  btn.textContent = scanning ? 'Stop scanning' : 'Start scanning';
+  btn.disabled = $('sensorOnceBtn').disabled = !conf;
+
+  // summary
+  let html = '';
+  if (conf && str) {
+    const closed = [], missing = [], extra = [];
+    for (let i = 0; i < N * N; i++) {
+      const sq = [i % N, Math.floor(i / N)], c = str[i] === '1', p = !!pieceAt(sq);
+      if (c) closed.push(sq);
+      if (p && !c) missing.push(squareName(sq));
+      if (c && !p) extra.push(squareName(sq));
+    }
+    html = `<b>${closed.length}</b> of 64 switches closed.`;
+    if (S.sensorCompare) {
+      html += !missing.length && !extra.length ? '<br><span style="color:#2e7d32">Matches the board position.</span>'
+        : (missing.length ? `<br><span class="err">Piece but switch open: ${missing.join(' ')}</span>` : '') +
+          (extra.length ? `<br><span class="warnText">Switch closed but no piece: ${extra.join(' ')}</span>` : '');
+    }
+  } else if (conf) html = '<span class="muted">No reading yet - press Start scanning or Read once.</span>';
+  $('sensorSummary').innerHTML = html;
+
+  // raw mux/channel grid
+  const grid = $('muxGrid'), map = ms.sensor_map || [], raw = ms.sensor_raw || [];
+  const pins = ms.sensor_pins || { select: [], signal: [] };
+  const muxes = conf ? pins.signal.length : 0;
+  if (grid.dataset.shape !== `${muxes}`) {
+    let g = '<div></div>' + Array.from({ length: MUX_CH }, (_, c) => `<div class="hd">${c}</div>`).join('');
+    for (let m = 0; m < muxes; m++) {
+      const files = [...new Set(map.slice(m * MUX_CH, (m + 1) * MUX_CH).filter(Boolean).map(n => n[0]))].join('');
+      g += `<div class="lbl" title="SIG on GPIO ${pins.signal[m]}">Mux ${m + 1} ${files ? '(' + files + ')' : ''}</div>`;
+      for (let c = 0; c < MUX_CH; c++) g += `<div class="ch" data-m="${m}" data-c="${c}"></div>`;
+    }
+    grid.innerHTML = g; grid.dataset.shape = `${muxes}`;
+  }
+  const pickW = sensors.pick ? sensorWiring(sensors.pick) : null;
+  for (const cell of grid.querySelectorAll('.ch')) {
+    const m = +cell.dataset.m, c = +cell.dataset.c, name = map[m * MUX_CH + c] || '';
+    cell.classList.toggle('on', !!raw[m] && ((raw[m] >> c) & 1) === 1);
+    cell.classList.toggle('unused', !name);
+    cell.classList.toggle('sel', !!pickW && pickW.mux === m && pickW.ch === c);
+    cell.title = `Mux ${m + 1} C${c} (S3-S0 ${selBits(c)})` + (name ? ` = ${name}` : ' - not mapped');
+  }
+
+  // picked square / channel
+  const pick = $('sensorPick');
+  if (sensors.pick && conf) {
+    const w = sensorWiring(sensors.pick), n = squareName(sensors.pick);
+    pick.className = 'info';
+    pick.innerHTML = w
+      ? `<b>${n}</b> = mux ${w.mux + 1} channel <b>C${w.ch}</b> (S3-S0 = ${selBits(w.ch)}), SIG on GPIO ${pins.signal[w.mux]}.` +
+        ` Switch is <b>${str ? (sensorClosed(sensors.pick) ? 'closed' : 'open') : 'not read yet'}</b>.`
+      : `<b>${n}</b> isn't on any mux channel (check sensor_map).`;
+  }
+
+  // change log
+  $('sensorLog').innerHTML = sensors.log.length
+    ? sensors.log.map(e => `<li><span class="t">${e.t}</span> <b>${e.sq}</b> ${e.on ? 'closed' : 'opened'}` +
+                          (e.w ? ` <span class="muted">(${e.w})</span>` : '') + '</li>').join('')
+    : '<li class="muted">No changes yet.</li>';
+}
+$('sensorScanBtn').addEventListener('click', async () => {
+  const on = !(state.moduleStatus || {}).sensor_scanning;
+  if (await sensorCmd(on ? 'SCAN=on' : 'SCAN=off')) setStatus(on ? 'Scanning the sensors.' : 'Stopped scanning the sensors.');
+});
+$('sensorOnceBtn').addEventListener('click', async () => {
+  if (await sensorCmd('')) {
+    try { applyStatus(await api.mageHand()); } catch (e) { /* the websocket will catch up */ }
+    renderSensors(); draw(); setStatus('Read the sensors once.');
+  }
+});
+$('sensorClearLog').addEventListener('click', () => { sensors.log = []; renderSensors(); });
+$('muxGrid').addEventListener('click', e => {
+  const cell = e.target.closest('.ch'); if (!cell) return;
+  const name = ((state.moduleStatus || {}).sensor_map || [])[+cell.dataset.m * MUX_CH + +cell.dataset.c];
+  const sq = name && parseSquares(name)[0];
+  if (sq) { sensors.pick = sq; renderSensors(); draw(); }
+});
+
+/** Board overlay for Sensors mode. */
+function drawSensors() {
+  const str = sensorStr(), now = performance.now(), px = SQ() * view.scale;
+  for (let f = 0; f < N; f++) for (let r = 0; r < N; r++) {
+    const sq = [f, r], i = r * N + f, closed = !!str && str[i] === '1', piece = !!pieceAt(sq);
+    if (closed) {
+      poly(board.corners(sq));
+      ctx.fillStyle = S.sensorCompare && !piece ? 'rgba(255,160,0,.6)' : 'rgba(46,158,71,.62)'; ctx.fill();
+    } else if (str && S.sensorCompare && piece) {
+      poly(board.corners(sq)); ctx.setLineDash([5, 4]); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(211,47,47,.9)';
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+    const t0 = sensors.flash.get(i);
+    if (t0 !== undefined && now - t0 < 1500) {
+      poly(board.corners(sq)); ctx.lineWidth = 5; ctx.strokeStyle = `rgba(21,101,192,${1 - (now - t0) / 1500})`; ctx.stroke();
+    }
+    if (S.sensorLabels && px > 34) {
+      const w = sensorWiring(sq);
+      const c = board.corners(sq).map(toScreen), xs = c.map(p => p[0]), ys = c.map(p => p[1]);
+      ctx.font = `600 ${Math.max(9, Math.round(px * 0.16))}px system-ui, sans-serif`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillStyle = closed ? '#fff' : 'rgba(60,40,30,.75)';
+      ctx.fillText(w ? `${w.mux + 1}·C${w.ch}` : '–', Math.min(...xs) + 3, Math.min(...ys) + 2);
+    }
+  }
+  if (sensors.pick) {
+    poly(board.corners(sensors.pick)); ctx.lineWidth = 4; ctx.strokeStyle = '#1565c0'; ctx.stroke();
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
 }
 
 async function runJob(text, fn, ...args) {
@@ -1407,7 +1628,11 @@ function draw() {
     const last = parseSquares(game.moves[game.moves.length - 1].slice(0, 4));
     for (const sq of last) { poly(board.corners(sq)); ctx.fillStyle = 'rgba(255,214,0,.35)'; ctx.fill(); }
   }
+  const sensorMode = state.selectMode === 'sensors';
+  if (sensorMode) ctx.globalAlpha = S.sensorCompare ? 0.45 : 0.15;
   for (const [k, ch] of state.pieces) drawPiece(k.split(',').map(Number), ch);
+  ctx.globalAlpha = 1;
+  if (sensorMode) drawSensors();
   if (state.selectMode === 'game' && game.from) {
     poly(board.corners(game.from)); ctx.lineWidth = 4; ctx.strokeStyle = '#1565c0'; ctx.stroke();
   }
@@ -1435,19 +1660,22 @@ function draw() {
   const g = fk(...actual), gE = toScreen(g.elbow), gT = toScreen(g.tip);
   line(base, gE, 'rgba(90,100,115,.38)', 11); line(gE, gT, 'rgba(90,100,115,.38)', 11);
   const tgt = fk(...state.target), tE = toScreen(tgt.elbow), tT = toScreen(tgt.tip);
-  if (!state.livePose && state.plan && state.selectMode !== 'game') {
+  const noTarget = state.selectMode === 'game' || sensorMode;
+  if (!state.livePose && state.plan && !noTarget) {
     const path = routePath(state.motorPose, state.plan).map(toScreen);
     ctx.beginPath(); ctx.setLineDash([6, 5]); ctx.lineWidth = 2; ctx.strokeStyle = '#2e7d32';
     path.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p))); ctx.stroke(); ctx.setLineDash([]);
   }
   dot(gT, 7, 'rgba(90,100,115,.6)', '#fff', 2);
 
-  if (!state.livePose && state.selectMode !== 'game') {
+  if (!state.livePose && !noTarget) {
     line(base, tE, 'rgba(60,110,170,.82)', 13); line(tE, tT, 'rgba(209,123,53,.82)', 13);
     dot(base, 11, '#283747'); dot(tE, 12, '#3c6eaa'); dot(tT, 12, '#d17b35');
-  } else {      // live, or in Game mode (no manual target): draw the actual arm
+  } else {      // live, or in Game / Sensors mode (no manual target): draw the actual arm
+    if (sensorMode && !state.livePose) ctx.globalAlpha = 0.3;     // keep the squares readable
     line(base, gE, 'rgba(60,110,170,.9)', 13); line(gE, gT, 'rgba(209,123,53,.9)', 13);
     dot(base, 11, '#283747'); dot(gE, 12, '#3c6eaa'); dot(gT, 12, '#d17b35');
+    ctx.globalAlpha = 1;
   }
   if (state.moduleStatus && state.moduleStatus.magnet) {      // magnet on: red ring at the actual tip
     ctx.beginPath(); ctx.arc(gT[0], gT[1], 19, 0, 2 * Math.PI);
@@ -1465,7 +1693,7 @@ el.canvas.addEventListener('pointerdown', e => {
   if (state.busy) return;
   const t = fk(...state.target), [ex, ey] = toScreen(t.elbow), [tx, ty] = toScreen(t.tip);
   const hit = e.pointerType === 'touch' ? 26 : 18;
-  const joint = state.selectMode === 'edit' ? 0
+  const joint = state.selectMode === 'edit' || state.selectMode === 'sensors' ? 0
     : Math.hypot(e.offsetX - tx, e.offsetY - ty) <= hit ? 2 : Math.hypot(e.offsetX - ex, e.offsetY - ey) <= hit ? 1 : 0;
   press = { x: e.offsetX, y: e.offsetY, joint, dragging: false };
   el.canvas.setPointerCapture(e.pointerId);
@@ -1550,7 +1778,7 @@ const live = {
     const pose = (AXIS1 in m && AXIS2 in m && p && p.length > Math.max(m[AXIS1], m[AXIS2]))
       ? [p[m[AXIS1]] + G.zero1, p[m[AXIS2]] + G.zero2] : null;
     if (pose) state.livePose = pose; else state.livePose = null;
-    if (st.mage_hand) { applyStatus(st.mage_hand); if (!state.busy) refresh(); else { updateMagnet(); draw(); } return; }
+    if (st.mage_hand) { applyStatus(st.mage_hand); if (!state.busy) refresh(); else { updateMagnet(); renderSensors(); draw(); } return; }
     draw();
   },
 };
@@ -1635,6 +1863,7 @@ async function detectModule() {
     try { const m = await api.mageHand(); state.moduleStatus = m; applyModule(m); applyStatus(m); } catch (e) { /* retry later */ }
   } else setStatus("Klipper has no [mage_hand] section - install the Klipper module (see deploy.sh).", true);
   syncGeomInputs();
+  if (state.selectMode === 'sensors') sensorModeChanged();     // Klipper restarted: scan again
 }
 
 (async function init() {

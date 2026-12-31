@@ -1,0 +1,201 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 860" font-family="Helvetica, Arial, sans-serif" font-size="13" xmlns:c2pa="http://c2pa.org/manifest">
+  <style>
+    .box { fill: #fff; stroke: #37474f; stroke-width: 2; rx: 8; }
+    .title { font-weight: 700; font-size: 15px; fill: #263238; }
+    .sub { fill: #607d8b; font-size: 12px; }
+    .pin { font-size: 11.5px; fill: #263238; }
+    .lbl { font-size: 11.5px; fill: #37474f; }
+    .w24 { stroke: #d32f2f; stroke-width: 3; fill: none; }
+    .wgnd { stroke: #212121; stroke-width: 3; fill: none; }
+    .w5 { stroke: #ef6c00; stroke-width: 3; fill: none; }
+    .w33 { stroke: #f9a825; stroke-width: 2.5; fill: none; }
+    .wuart { stroke: #6a1b9a; stroke-width: 2.5; fill: none; }
+    .wsel { stroke: #1565c0; stroke-width: 2.5; fill: none; }
+    .wsig { stroke: #2e7d32; stroke-width: 2.5; fill: none; }
+    .wmot { stroke: #00838f; stroke-width: 3; fill: none; }
+    .wmag { stroke: #c2185b; stroke-width: 3; fill: none; }
+  </style>
+  <rect width="1200" height="860" fill="#f7f9fa"/>
+  <text x="24" y="34" font-size="20" font-weight="700" fill="#263238">Mage Hand - wiring overview</text>
+  <text x="24" y="54" class="sub">Pin numbers: SKR Pico = RP2040 gpio numbers. Pi Zero = BCM GPIO (physical header pin in brackets).</text>
+
+  <!-- PSU -->
+  <rect class="box" x="24" y="90" width="190" height="90"/>
+  <text x="40" y="116" class="title">24 V power supply</text>
+  <text x="40" y="134" class="pin">V+  (24 V)</text>
+  <text x="40" y="152" class="pin">V−  (0 V)</text>
+  <text x="40" y="171" class="sub">powers everything</text>
+
+  <!-- SKR Pico -->
+  <rect class="box" x="300" y="90" width="320" height="330"/>
+  <text x="316" y="116" class="title">BTT SKR Pico V1.0</text>
+  <text x="316" y="134" class="sub">Klipper MCU · on-board TMC2209 drivers</text>
+  <text x="316" y="164" class="pin">POWER IN  (+ / −)</text>
+  <text x="316" y="204" class="pin">X motor socket  → arm1 (base)</text>
+  <text x="316" y="222" class="sub">  step gpio11 · dir gpio10 · en gpio12 · UART addr 0</text>
+  <text x="316" y="252" class="pin">Y motor socket  → arm2 (elbow)</text>
+  <text x="316" y="270" class="sub">  step gpio6 · dir gpio5 · en gpio7 · UART addr 2</text>
+  <text x="316" y="304" class="pin">FAN1 (gpio17)   + = VIN 24 V · − = switched</text>
+  <text x="316" y="346" class="pin">Pi UART header</text>
+  <text x="316" y="364" class="sub">  TX = gpio0 · RX = gpio1 · GND · 5 V out</text>
+  <text x="316" y="398" class="sub">TMC UART: gpio8/gpio9 (on board, nothing to wire)</text>
+
+  <!-- PSU to SKR -->
+  <path class="w24" d="M214,134 H260 V158 H300"/>
+  <path class="wgnd" d="M214,156 H248 V170 H300"/>
+  <text x="222" y="126" class="lbl" fill="#d32f2f">24 V</text>
+  <text x="222" y="190" class="lbl">0 V</text>
+
+  <!-- Motors -->
+  <rect class="box" x="24" y="210" width="190" height="56"/>
+  <text x="40" y="236" class="title">arm1 stepper</text>
+  <text x="40" y="254" class="sub">base joint · 4 wires (2 coils)</text>
+  <rect class="box" x="24" y="280" width="190" height="56"/>
+  <text x="40" y="306" class="title">arm2 stepper</text>
+  <text x="40" y="324" class="sub">elbow joint · 4 wires (2 coils)</text>
+  <path class="wmot" d="M214,238 H300"/>
+  <path class="wmot" d="M214,308 H262 V250 H300"/>
+
+  <!-- Electromagnet -->
+  <rect class="box" x="24" y="372" width="190" height="112"/>
+  <text x="40" y="398" class="title">24 V electromagnet</text>
+  <text x="40" y="418" class="sub">on the end of link 2</text>
+  <text x="40" y="440" class="pin">+ flyback diode across coil</text>
+  <text x="40" y="458" class="sub">1N5819 / 1N4007</text>
+  <text x="40" y="474" class="sub">stripe (cathode) → FAN1 +</text>
+  <path class="wmag" d="M214,400 H276 V298 H300"/>
+  <path class="wmag" d="M214,420 H286 V308 H300"/>
+  <text x="222" y="392" class="lbl" fill="#c2185b">FAN1 +</text>
+  <text x="222" y="438" class="lbl" fill="#c2185b">FAN1 −</text>
+
+  <!-- Pi Zero -->
+  <rect class="box" x="300" y="470" width="320" height="360"/>
+  <text x="316" y="496" class="title">Raspberry Pi Zero</text>
+  <text x="316" y="514" class="sub">Klipper host · Moonraker · nginx · reads the sensors</text>
+  <text x="316" y="544" class="pin">GPIO14 TXD (8)  → SKR RX (gpio1)</text>
+  <text x="316" y="562" class="pin">GPIO15 RXD (10) ← SKR TX (gpio0)</text>
+  <text x="316" y="580" class="pin">GND (6) ↔ SKR GND</text>
+  <text x="316" y="612" class="pin">3.3 V (1 / 17)  → mux VCC</text>
+  <text x="316" y="630" class="pin">GND (30, 34, 39) → mux GND + EN, switch commons</text>
+  <text x="316" y="662" class="pin">GPIO5 (29) → S0  ·  GPIO6 (31) → S1</text>
+  <text x="316" y="680" class="pin">GPIO13 (33) → S2  ·  GPIO19 (35) → S3</text>
+  <text x="316" y="710" class="pin">GPIO26 (37) ← SIG mux 1 (a, b)</text>
+  <text x="316" y="728" class="pin">GPIO16 (36) ← SIG mux 2 (c, d)</text>
+  <text x="316" y="746" class="pin">GPIO20 (38) ← SIG mux 3 (e, f)</text>
+  <text x="316" y="764" class="pin">GPIO21 (40) ← SIG mux 4 (g, h)</text>
+  <text x="316" y="796" class="pin">5 V (2) ← SKR 5 V: the SKR powers the Pi</text>
+  <text x="316" y="812" class="sub">(Pi USB power port left empty)</text>
+
+  <!-- UART -->
+  <path class="wuart" d="M460,420 V470"/>
+  <path class="wuart" d="M480,420 V470"/>
+  <path class="wgnd" d="M500,420 V470"/>
+  <path class="w5" d="M440,420 V470"/>
+  <text x="512" y="450" class="lbl" fill="#6a1b9a">5 V + UART + GND</text>
+
+  <!-- Mux boards -->
+  <g>
+    <rect class="box" x="700" y="90" width="210" height="140"/>
+    <text x="716" y="116" class="title">Mux 1 - CD74HC4067</text>
+    <text x="716" y="134" class="sub">files a + b</text>
+    <text x="716" y="156" class="pin">VCC 3.3 V · GND · EN → GND</text>
+    <text x="716" y="174" class="pin">S0–S3 ← shared select bus</text>
+    <text x="716" y="192" class="pin">SIG → Pi GPIO26 (37)</text>
+    <text x="716" y="214" class="pin">C0–C7 a1–a8 · C8–C15 b1–b8</text>
+
+    <rect class="box" x="700" y="250" width="210" height="140"/>
+    <text x="716" y="276" class="title">Mux 2 - CD74HC4067</text>
+    <text x="716" y="294" class="sub">files c + d</text>
+    <text x="716" y="316" class="pin">VCC 3.3 V · GND · EN → GND</text>
+    <text x="716" y="334" class="pin">S0–S3 ← shared select bus</text>
+    <text x="716" y="352" class="pin">SIG → Pi GPIO16 (36)</text>
+    <text x="716" y="374" class="pin">C0–C7 c1–c8 · C8–C15 d1–d8</text>
+
+    <rect class="box" x="700" y="410" width="210" height="140"/>
+    <text x="716" y="436" class="title">Mux 3 - CD74HC4067</text>
+    <text x="716" y="454" class="sub">files e + f</text>
+    <text x="716" y="476" class="pin">VCC 3.3 V · GND · EN → GND</text>
+    <text x="716" y="494" class="pin">S0–S3 ← shared select bus</text>
+    <text x="716" y="512" class="pin">SIG → Pi GPIO20 (38)</text>
+    <text x="716" y="534" class="pin">C0–C7 e1–e8 · C8–C15 f1–f8</text>
+
+    <rect class="box" x="700" y="570" width="210" height="140"/>
+    <text x="716" y="596" class="title">Mux 4 - CD74HC4067</text>
+    <text x="716" y="614" class="sub">files g + h</text>
+    <text x="716" y="636" class="pin">VCC 3.3 V · GND · EN → GND</text>
+    <text x="716" y="654" class="pin">S0–S3 ← shared select bus</text>
+    <text x="716" y="672" class="pin">SIG → Pi GPIO21 (40)</text>
+    <text x="716" y="694" class="pin">C0–C7 g1–g8 · C8–C15 h1–h8</text>
+  </g>
+
+  <!-- buses from Pi to muxes -->
+  <path class="wsel" d="M620,670 H660 V170 H700 M660,330 H700 M660,490 H700 M660,650 H700"/>
+  <text x="626" y="662" class="lbl" fill="#1565c0">S0–S3</text>
+  <path class="w33" d="M620,608 H648 V152 H700 M648,312 H700 M648,472 H700 M648,632 H700"/>
+  <text x="626" y="600" class="lbl" fill="#f9a825">3.3 V</text>
+  <path class="wsig" d="M620,706 H684 V196 H700"/>
+  <path class="wsig" d="M620,724 H688 V356 H700"/>
+  <path class="wsig" d="M620,742 H692 V516 H700"/>
+  <path class="wsig" d="M620,760 H696 V676 H700"/>
+  <text x="626" y="784" class="lbl" fill="#2e7d32">SIG 1–4</text>
+
+  <!-- Reed switches -->
+  <rect class="box" x="960" y="90" width="216" height="620"/>
+  <text x="976" y="116" class="title">64 reed switches</text>
+  <text x="976" y="134" class="sub">one under each square</text>
+  <g transform="translate(980,150)">
+    <rect x="0" y="0" width="176" height="176" fill="#f0d9b5" stroke="#5d4037"/>
+    <g fill="#b58863">
+      <rect x="0" y="0" width="22" height="22"/><rect x="44" y="0" width="22" height="22"/><rect x="88" y="0" width="22" height="22"/><rect x="132" y="0" width="22" height="22"/>
+      <rect x="22" y="22" width="22" height="22"/><rect x="66" y="22" width="22" height="22"/><rect x="110" y="22" width="22" height="22"/><rect x="154" y="22" width="22" height="22"/>
+      <rect x="0" y="44" width="22" height="22"/><rect x="44" y="44" width="22" height="22"/><rect x="88" y="44" width="22" height="22"/><rect x="132" y="44" width="22" height="22"/>
+      <rect x="22" y="66" width="22" height="22"/><rect x="66" y="66" width="22" height="22"/><rect x="110" y="66" width="22" height="22"/><rect x="154" y="66" width="22" height="22"/>
+      <rect x="0" y="88" width="22" height="22"/><rect x="44" y="88" width="22" height="22"/><rect x="88" y="88" width="22" height="22"/><rect x="132" y="88" width="22" height="22"/>
+      <rect x="22" y="110" width="22" height="22"/><rect x="66" y="110" width="22" height="22"/><rect x="110" y="110" width="22" height="22"/><rect x="154" y="110" width="22" height="22"/>
+      <rect x="0" y="132" width="22" height="22"/><rect x="44" y="132" width="22" height="22"/><rect x="88" y="132" width="22" height="22"/><rect x="132" y="132" width="22" height="22"/>
+      <rect x="22" y="154" width="22" height="22"/><rect x="66" y="154" width="22" height="22"/><rect x="110" y="154" width="22" height="22"/><rect x="154" y="154" width="22" height="22"/>
+    </g>
+    <g stroke="#1565c0" stroke-width="2" fill="none" opacity=".8">
+      <rect x="1" y="1" width="42" height="174"/><rect x="45" y="1" width="42" height="174"/>
+      <rect x="89" y="1" width="42" height="174"/><rect x="133" y="1" width="42" height="174"/>
+    </g>
+    <g font-size="11" font-weight="700" fill="#1565c0" text-anchor="middle">
+      <text x="22" y="194">mux 1</text><text x="66" y="194">mux 2</text><text x="110" y="194">mux 3</text><text x="154" y="194">mux 4</text>
+    </g>
+    <g font-size="10" fill="#5d4037" text-anchor="middle">
+      <text x="11" y="208">a</text><text x="33" y="208">b</text><text x="55" y="208">c</text><text x="77" y="208">d</text>
+      <text x="99" y="208">e</text><text x="121" y="208">f</text><text x="143" y="208">g</text><text x="165" y="208">h</text>
+    </g>
+  </g>
+  <!-- one switch detail -->
+  <text x="976" y="390" class="title" font-size="13">Each switch</text>
+  <line x1="990" y1="420" x2="1030" y2="420" stroke="#2e7d32" stroke-width="2.5"/>
+  <text x="976" y="410" class="lbl">mux Cn</text>
+  <rect x="1030" y="410" width="60" height="20" rx="10" fill="#e3f2fd" stroke="#607d8b"/>
+  <line x1="1036" y1="420" x2="1058" y2="417" stroke="#455a64" stroke-width="2"/>
+  <line x1="1062" y1="423" x2="1084" y2="420" stroke="#455a64" stroke-width="2"/>
+  <line x1="1090" y1="420" x2="1130" y2="420" class="wgnd" stroke-width="2.5"/>
+  <text x="1112" y="410" class="lbl">GND bus</text>
+  <text x="976" y="456" class="sub">Not polarised. Closed when a</text>
+  <text x="976" y="472" class="sub">piece's magnet is over it.</text>
+  <text x="976" y="500" class="sub">One wire per switch to its mux</text>
+  <text x="976" y="516" class="sub">channel; the other ends all</text>
+  <text x="976" y="532" class="sub">join one GND bus back to the</text>
+  <text x="976" y="548" class="sub">Pi's GND (not to FAN1 −).</text>
+  <path class="wsig" d="M910,214 H960 M910,374 H936 V230 H960 M910,534 H942 V250 H960 M910,694 H948 V270 H960"/>
+  <text x="914" y="206" class="lbl" fill="#2e7d32">C0–C15</text>
+
+  <!-- legend -->
+  <g transform="translate(700,740)">
+    <text x="0" y="0" class="title" font-size="13">Wire colours in this drawing</text>
+    <line x1="0" y1="18" x2="26" y2="18" class="w24"/><text x="32" y="22" class="lbl">24 V</text>
+    <line x1="80" y1="18" x2="106" y2="18" class="wgnd"/><text x="112" y="22" class="lbl">GND / 0 V</text>
+    <line x1="190" y1="18" x2="216" y2="18" class="w33"/><text x="222" y="22" class="lbl">3.3 V</text>
+    <line x1="270" y1="18" x2="296" y2="18" class="wmag"/><text x="302" y="22" class="lbl">magnet</text>
+    <line x1="0" y1="42" x2="26" y2="42" class="wmot"/><text x="32" y="46" class="lbl">motor</text>
+    <line x1="80" y1="42" x2="106" y2="42" class="wuart"/><text x="112" y="46" class="lbl">UART</text>
+    <line x1="190" y1="42" x2="216" y2="42" class="wsel"/><text x="222" y="46" class="lbl">S0–S3</text>
+    <line x1="270" y1="42" x2="296" y2="42" class="wsig"/><text x="302" y="46" class="lbl">SIG / channels</text>
+    <line x1="0" y1="66" x2="26" y2="66" class="w5"/><text x="32" y="70" class="lbl">5 V</text>
+  </g>
+<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTphYTYzY2IxOS0wOGI2LTRmNDUtODJlMy0zMzAxOGNiN2Q5M2UAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaEPgV0PKukMXXpkzBSJCdT8AAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDplMmYyZjk5Zi01MmExLTQwN2QtOTljOS0wY2JkMTIxZjYwZjZscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNopAhMYrnyocTXzB1fEUAQ6AAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggWYZiKI5iwSrcnqW8CYu1U33EJt5/rGhSB+6PfRia8CGkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaP/UMt0Y6APdQhuc1irHRJsAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIF8bfZVSkgeJiEZXJ1q1+bcTK0uVZ4XZeZVuSPbyNLEVZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GTJDZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOmFhNjNjYjE5LTA4YjYtNGY0NS04MmUzLTMzMDE4Y2I3ZDkzZS9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjc1YTQ5OTAyLWUzZjUtNDg3Ny05MTI4LTIxYTVkYmI0YzljN3JjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCBZhmIojmLBKtyepbwJi7VTfcQm3n+saFIH7o99GJrwIaJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggDohDJLuLGJ779vMxqd3shJ/nCVIh2iY6EsMbshgeomyiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggkcc9hGtscfh4FQphwLX5llt9JEYK3N5ucrD2WpiONcB0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQG04/F792DNVsIFsPXGlf/8wJv1O+9Nm1eDvABePlKOE0JSoheaQ74hc88+bP7DeTTaXdCchTW1cD2Sw4cyKwds=</c2pa:manifest></metadata></svg>
